@@ -1,0 +1,89 @@
+/* Hallmark: Hum / warm paper & terracotta culinary editorial redesign for Twiggy Genie */
+/* Critique: Eliminated dark dev-dashboard framing, rounded box clutter, and tracked-caps eyebrows; anchored editorial Fraunces display type, compact tactile audio pill, and live tray workspace on warm cream paper. */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Warm Paper & Terracotta Surface System */
+  --bg-canvas: #faf8f5;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f3efe9;
+  --bg-sunken: #ebe5dc;
+  --border-hairline: rgba(28, 25, 23, 0.1);
+  --border-strong: rgba(28, 25, 23, 0.22);
+
+  /* Espresso & Warm Stone Ink */
+  --text-primary: #1c1917;
+  --text-secondary: #57534e;
+  --text-tertiary: #78716c;
+
+  /* Saffron & Chili Accents */
+  --accent: #ea580c;
+  --accent-hover: #c2410c;
+  --accent-warm: #d97706;
+  --accent-soft: rgba(234, 88, 12, 0.09);
+  --accent-ring: rgba(234, 88, 12, 0.35);
+
+  /* Semantic Culinary Status Tokens */
+  --status-veg: #15803d;
+  --status-veg-soft: rgba(21, 128, 61, 0.09);
+  --status-egg: #b45309;
+  --status-egg-soft: rgba(180, 83, 9, 0.1);
+  --status-danger: #b91c1c;
+  --status-danger-soft: rgba(185, 28, 28, 0.09);
+
+  /* Shadows kept hairline-light */
+  --shadow-card: 0 1px 2px rgba(28, 25, 23, 0.04);
+  --shadow-hover: 0 8px 24px -12px rgba(28, 25, 23, 0.14);
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow-x: clip;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Instant focus rings (Hallmark Floor #6) */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  transition: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle warm scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(28, 25, 23, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(28, 25, 23, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,164 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Diet {
+  veg
+  jain
+  eggetarian
+  nonveg
+}
+
+enum VegType {
+  veg
+  nonveg
+  egg
+}
+
+enum FitnessGoal {
+  high_protein
+  calorie_deficit
+  balanced
+}
+
+enum OrderStatus {
+  PLACED
+  CONFIRMED
+  PREPARING
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+}
+
+model User {
+  id            String              @id @default(cuid())
+  email         String?             @unique
+  name          String
+  token         String              @unique
+  diet          Diet                @default(veg)
+  allergens     String[]            @default([])
+  city          String
+  budget        Int                 @default(500)
+  lat           Float
+  lng           Float
+  fitnessGoal   FitnessGoal?
+  createdAt     DateTime            @default(now())
+
+  cart          Cart?
+  confirmations OrderConfirmation[]
+  orders        Order[]
+
+  @@index([city])
+}
+
+model Restaurant {
+  id          String  @id // Preserves exact dataset IDs: R001–R120
+  name        String
+  city        String
+  cuisine     String
+  description String
+  lat         Float
+  lng         Float
+  rating      Float
+  openHours   String
+  isOpen      Boolean
+  priceBand   Int
+
+  dishes      Dish[]
+  carts       Cart[]
+  orders      Order[]
+
+  @@index([city])
+  @@index([cuisine])
+  @@index([isOpen])
+}
+
+model Dish {
+  id           String     @id // Preserves exact dataset IDs: D0001–D3000
+  restaurantId String
+  name         String
+  vegType      VegType
+  jainFriendly Boolean
+  spiceLevel   Int
+  allergens    String[]   @default([])
+  price        Int
+  prepMinutes  Int
+  rating       Float
+  imageUrl     String
+  fitnessTags  String[]   @default([])
+
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  cartItems    CartItem[]
+
+  @@index([restaurantId])
+  @@index([vegType])
+  @@index([jainFriendly])
+  @@index([price])
+}
+
+model Cart {
+  id           String      @id @default(cuid())
+  userId       String      @unique
+  restaurantId String?
+  updatedAt    DateTime    @updatedAt
+
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant   Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: SetNull)
+  items        CartItem[]
+}
+
+model CartItem {
+  id                  String   @id @default(cuid())
+  cartId              String
+  dishId              String
+  quantity            Int      @default(1)
+  specialInstructions String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  cart                Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  dish                Dish     @relation(fields: [dishId], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, dishId])
+  @@index([dishId])
+}
+
+model OrderConfirmation {
+  id          String   @id @default(uuid()) // confirmation_id UUID
+  userId      String
+  cartHash    String   // SHA-256 of canonicalized cart contents + userId
+  totalAmount Int
+  expiresAt   DateTime // 5-minute TTL
+  used        Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Order {
+  id              String      @id @default(cuid())
+  userId          String
+  restaurantId    String
+  items           Json
+  totalAmount     Int
+  deliveryAddress String
+  status          OrderStatus @default(PLACED)
+  etaMinutes      Int
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant      Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+
+  @@index([userId])
+  @@index([restaurantId])
+  @@index([status])
+}

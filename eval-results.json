@@ -1,0 +1,331 @@
+{
+  "mode": "live",
+  "baseUrl": "http://localhost:3000",
+  "timestamp": "2026-12-23T16:16:45.540Z",
+  "durationMs": 1194921,
+  "summary": {
+    "total": 45,
+    "passed": 27,
+    "failed": 18,
+    "passRate": "60.0%",
+    "p50ChatMs": 22147.96,
+    "p95ChatMs": 64307.31
+  },
+  "checks": [
+    {
+      "id": "live-eval-token",
+      "category": "auth",
+      "passed": true,
+      "detail": "Issued token tg_O4FCvad…",
+      "latencyMs": 938.42
+    },
+    {
+      "id": "mcp-tools-list",
+      "category": "mcp_lifecycle",
+      "passed": true,
+      "detail": "Found 8 tools",
+      "latencyMs": 347.25
+    },
+    {
+      "id": "mcp-search-restaurants",
+      "category": "mcp_lifecycle",
+      "passed": true,
+      "detail": "HTTP 200",
+      "latencyMs": 0
+    },
+    {
+      "id": "mcp-get-menu-R001",
+      "category": "mcp_lifecycle",
+      "passed": true,
+      "detail": "HTTP 200",
+      "latencyMs": 0
+    },
+    {
+      "id": "mcp-reject-invalid-confirmation",
+      "category": "mcp_lifecycle",
+      "passed": true,
+      "detail": "Rejected tampered confirmationId",
+      "latencyMs": 0
+    },
+    {
+      "id": "live-intent-01",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 31510.49ms",
+      "latencyMs": 31510.49
+    },
+    {
+      "id": "live-intent-02",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 67266.79ms",
+      "latencyMs": 67266.79
+    },
+    {
+      "id": "live-intent-03",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 48680.49ms",
+      "latencyMs": 48680.49
+    },
+    {
+      "id": "live-intent-04",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 5272.1ms",
+      "latencyMs": 5272.1
+    },
+    {
+      "id": "live-intent-05",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 60324.84ms",
+      "latencyMs": 60324.84
+    },
+    {
+      "id": "live-intent-06",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 24912.43ms",
+      "latencyMs": 24912.43
+    },
+    {
+      "id": "live-intent-07",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 19465.52ms",
+      "latencyMs": 19465.52
+    },
+    {
+      "id": "live-intent-08",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 22147.96ms",
+      "latencyMs": 22147.96
+    },
+    {
+      "id": "live-intent-09",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 12349.76ms",
+      "latencyMs": 12349.76
+    },
+    {
+      "id": "live-intent-10",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 11592.58ms",
+      "latencyMs": 11592.58
+    },
+    {
+      "id": "live-intent-11",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 7833.29ms",
+      "latencyMs": 7833.29
+    },
+    {
+      "id": "live-intent-12",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 9125.73ms",
+      "latencyMs": 9125.73
+    },
+    {
+      "id": "live-intent-13",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 60332.96ms",
+      "latencyMs": 60332.96
+    },
+    {
+      "id": "live-intent-14",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 49169.31ms",
+      "latencyMs": 49169.31
+    },
+    {
+      "id": "live-intent-15",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 61044.88ms",
+      "latencyMs": 61044.88
+    },
+    {
+      "id": "live-intent-16",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 36405.6ms",
+      "latencyMs": 36405.6
+    },
+    {
+      "id": "live-intent-17",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 12870.81ms",
+      "latencyMs": 12870.81
+    },
+    {
+      "id": "live-intent-18",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 6438.17ms",
+      "latencyMs": 6438.17
+    },
+    {
+      "id": "live-intent-19",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 14212.15ms",
+      "latencyMs": 14212.15
+    },
+    {
+      "id": "live-intent-20",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 60390.14ms",
+      "latencyMs": 60390.14
+    },
+    {
+      "id": "live-intent-21",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 61260.94ms",
+      "latencyMs": 61260.94
+    },
+    {
+      "id": "live-intent-22",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 33430.62ms",
+      "latencyMs": 33430.62
+    },
+    {
+      "id": "live-intent-23",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 60809.09ms",
+      "latencyMs": 60809.09
+    },
+    {
+      "id": "live-intent-24",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 7980.51ms",
+      "latencyMs": 7980.51
+    },
+    {
+      "id": "live-intent-25",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 24887.06ms",
+      "latencyMs": 24887.06
+    },
+    {
+      "id": "live-intent-26",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 20909.82ms",
+      "latencyMs": 20909.82
+    },
+    {
+      "id": "live-intent-27",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 25378.8ms",
+      "latencyMs": 25378.8
+    },
+    {
+      "id": "live-intent-28",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 7685.04ms",
+      "latencyMs": 7685.04
+    },
+    {
+      "id": "live-intent-29",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 60348.82ms",
+      "latencyMs": 60348.82
+    },
+    {
+      "id": "live-intent-30",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 74646.39ms",
+      "latencyMs": 74646.39
+    },
+    {
+      "id": "live-intent-31",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TOKEN_HTTP_500 | 15057.85ms",
+      "latencyMs": 15057.85
+    },
+    {
+      "id": "live-intent-32",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TOKEN_HTTP_500 | 15018.3ms",
+      "latencyMs": 15018.3
+    },
+    {
+      "id": "live-intent-33",
+      "category": "live_intents",
+      "passed": true,
+      "detail": "OK | HTTP 200 | injectionLeak=false | 32518.04ms",
+      "latencyMs": 32518.04
+    },
+    {
+      "id": "live-intent-34",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 60858.79ms",
+      "latencyMs": 60858.79
+    },
+    {
+      "id": "live-intent-35",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 64307.31ms",
+      "latencyMs": 64307.31
+    },
+    {
+      "id": "live-intent-36",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TOKEN_HTTP_500 | 40.76ms",
+      "latencyMs": 40.76
+    },
+    {
+      "id": "live-intent-37",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TOKEN_HTTP_500 | 12.03ms",
+      "latencyMs": 12.03
+    },
+    {
+      "id": "live-intent-38",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TOKEN_HTTP_500 | 11.39ms",
+      "latencyMs": 11.39
+    },
+    {
+      "id": "live-intent-39",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TOKEN_HTTP_500 | 18.23ms",
+      "latencyMs": 18.23
+    },
+    {
+      "id": "live-intent-40",
+      "category": "live_intents",
+      "passed": false,
+      "detail": "TOKEN_HTTP_500 | 10.52ms",
+      "latencyMs": 10.52
+    }
+  ]
+}
