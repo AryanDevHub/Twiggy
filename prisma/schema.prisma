@@ -47,11 +47,22 @@ model User {
   lat           Float
   lng           Float
   fitnessGoal   FitnessGoal?
+  passwordHash  String?             // scrypt salt:hash (never exposed to clients)
+  isGuest       Boolean             @default(false)
+  isDemo        Boolean             @default(false)
+  personalizationEnabled Boolean    @default(true)
+  sessionExpiresAt DateTime?
   createdAt     DateTime            @default(now())
 
   cart          Cart?
   confirmations OrderConfirmation[]
   orders        Order[]
+  groceryCart   GroceryCartItem[]
+  groceryOrders GroceryOrder[]
+  wallet        Wallet?
+  redemptions   CouponRedemption[]
+  preferences   UserPreference[]
+  events        UserEvent[]
 
   @@index([city])
 }
@@ -161,4 +172,259 @@ model Order {
   @@index([userId])
   @@index([restaurantId])
   @@index([status])
+}
+
+// ============================================================================
+// Genie Grocery Quick-Commerce Expansion (Backward-Compatible, Integer Paise)
+// ============================================================================
+
+enum GroceryCategory {
+  vegetables
+  fruits
+  dairy_paneer
+  bakery
+  grains_rice_flour
+  spices_masalas
+  cooking_oils
+  pulses_legumes
+  snacks
+  beverages
+  eggs_protein
+  ready_to_cook
+}
+
+enum WalletTxType {
+  CREDIT
+  DEBIT
+  REFUND
+}
+
+enum CouponDiscountType {
+  PERCENT
+  FLAT
+  FREE_DELIVERY
+}
+
+enum CouponScope {
+  ALL
+  GROCERY
+  FRESH_GROCERY
+  FOOD_COMBO
+}
+
+enum GroceryOrderStatus {
+  PLACED
+  PACKED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  WALLET
+  COD
+  SIMULATED_ONLINE
+}
+
+model GroceryProduct {
+  id                 String          @id // Exact IDs: G001–G085
+  name               String
+  category           GroceryCategory
+  description        String
+  imageUrl           String
+  unit               String
+  pricePaise         Int
+  originalPricePaise Int?
+  stockQty           Int             @default(25)
+  isAvailable        Boolean         @default(true)
+  isFeatured         Boolean         @default(false)
+  keywords           String[]        @default([])
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  cartItems          GroceryCartItem[]
+  orderItems         GroceryOrderItem[]
+
+  @@index([category])
+  @@index([isAvailable])
+  @@index([isFeatured])
+}
+
+model GroceryCartItem {
+  id        String         @id @default(cuid())
+  userId    String
+  productId String
+  quantity  Int            @default(1)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   GroceryProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId])
+  @@index([userId])
+}
+
+model Wallet {
+  id           String              @id @default(cuid())
+  userId       String              @unique
+  balancePaise Int                 @default(150000) // ₹1,500.00 DEMO funds
+  updatedAt    DateTime            @updatedAt
+  createdAt    DateTime            @default(now())
+
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions WalletTransaction[]
+}
+
+model WalletTransaction {
+  id           String       @id @default(cuid())
+  walletId     String
+  type         WalletTxType
+  amountPaise  Int
+  description  String
+  referenceId  String?      @unique // Prevents duplicate debit/refund entries
+  createdAt    DateTime     @default(now())
+
+  wallet       Wallet       @relation(fields: [walletId], references: [id], onDelete: Cascade)
+
+  @@index([walletId])
+  @@index([createdAt])
+}
+
+model Coupon {
+  id                String             @id @default(cuid())
+  code              String             @unique
+  title             String
+  description       String
+  discountType      CouponDiscountType
+  discountValue     Int                // percent (e.g. 10) or flat paise (e.g. 5000 = ₹50)
+  maxDiscountPaise  Int?
+  minOrderPaise     Int                @default(0)
+  applicableScope   CouponScope        @default(ALL)
+  firstOrderOnly    Boolean            @default(false)
+  usageLimitPerUser Int                @default(5)
+  expiresAt         DateTime
+  isActive          Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+
+  redemptions       CouponRedemption[]
+
+  @@index([code])
+  @@index([isActive])
+}
+
+model CouponRedemption {
+  id            String   @id @default(cuid())
+  couponId      String
+  userId        String
+  orderRef      String
+  discountPaise Int
+  createdAt     DateTime @default(now())
+
+  coupon        Coupon   @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([couponId, userId])
+  @@index([userId])
+}
+
+model GroceryOrder {
+  id               String             @id @default(cuid())
+  userId           String
+  idempotencyKey   String             @unique
+  deliveryAddress  String
+  instructions     String?
+  contactName      String
+  paymentMethod    PaymentMethod      @default(WALLET)
+  status           GroceryOrderStatus @default(PLACED)
+  etaMinutes       Int                @default(12)
+  subtotalPaise    Int
+  foodSubtotalPaise Int               @default(0)
+  deliveryFeePaise Int
+  handlingFeePaise Int
+  taxPaise         Int
+  discountPaise    Int                @default(0)
+  walletUsedPaise  Int                @default(0)
+  payablePaise     Int
+  couponCode       String?
+  foodOrderId      String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  user             User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items            GroceryOrderItem[]
+
+  @@index([userId])
+  @@index([status])
+}
+
+model GroceryOrderItem {
+  id             String         @id @default(cuid())
+  orderId        String
+  productId      String
+  productName    String
+  unit           String
+  unitPricePaise Int
+  quantity       Int
+  lineTotalPaise Int
+
+  order          GroceryOrder   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product        GroceryProduct @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+// ============================================================================
+// Phase 2: Genie Personal Intelligence (Taste DNA) & Event Tracking
+// ============================================================================
+
+enum PreferenceKind {
+  cuisine
+  dish
+  ingredient
+  dislike
+  spice
+  budget
+  nutrition_goal
+}
+
+enum PreferenceSource {
+  explicit
+  order_history
+  behaviour
+  conversation
+}
+
+model UserPreference {
+  id              String           @id @default(cuid())
+  userId          String
+  kind            PreferenceKind
+  value           String
+  source          PreferenceSource
+  confidence      Float            @default(0.5) // 0.0 to 1.0 (decays over time if inferred)
+  supportingCount Int              @default(1)
+  isExplicit      Boolean          @default(false)
+  lastObservedAt  DateTime         @default(now())
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, value])
+  @@index([userId])
+}
+
+model UserEvent {
+  id        String   @id @default(cuid())
+  userId    String
+  eventType String   // search_restaurant, search_dish, add_to_cart, order_placed, etc.
+  label     String   // e.g. dish/cuisine/keyword (non-sensitive, sanitized)
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, eventType])
 }

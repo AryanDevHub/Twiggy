@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuthenticatedUser } from "@/lib/auth";
 import { CommerceError, getMenu } from "@/lib/commerce";
+import { recordUserEvent } from "@/lib/personalization";
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuthenticatedUser(req);
@@ -39,6 +40,16 @@ export async function GET(req: NextRequest) {
         : true,
       includeUnsafe: sp.get("includeUnsafe") === "true",
     });
+
+    const menuQuery = sp.get("q") ?? sp.get("query") ?? undefined;
+    if (auth.user.personalizationEnabled && menuQuery) {
+      void recordUserEvent({
+        userId: auth.user.id,
+        eventType: "search_menu",
+        label: menuQuery,
+        metadata: { restaurantId },
+      }).catch(() => {});
+    }
 
     return NextResponse.json(data);
   } catch (err) {

@@ -245,6 +245,7 @@ export interface RankableDish {
   id: string;
   name: string;
   vegType: string;
+  cuisine?: string;
   spiceLevel: number;
   price: number;
   prepMinutes: number;
@@ -253,6 +254,13 @@ export interface RankableDish {
   fitnessTags?: string[];
   safeForUser?: boolean;
   restaurantOpen?: boolean;
+}
+
+export interface TastePreferenceSignal {
+  kind: string;
+  value: string;
+  isExplicit: boolean;
+  effectiveConfidence: number;
 }
 
 export interface RankedDishResult<T extends RankableDish> {
@@ -265,17 +273,27 @@ export interface RankedDishResult<T extends RankableDish> {
 /**
  * Deterministic explainable dish ranker.
  * Hard restrictions (`safeForUser === false`) are strictly filtered OUT first
- * and can NEVER be overridden by ranking weights.
+ * and can NEVER be overridden by ranking weights or Taste DNA preferences.
  */
 export function rankDishesForContext<T extends RankableDish>(
   dishes: T[],
   opts: {
     budget?: number;
     context?: CompanionContext;
+    tastePreferences?: TastePreferenceSignal[];
+    personalizationEnabled?: boolean;
   } = {},
 ): Array<RankedDishResult<T>> {
   const ctx = opts.context ?? {};
   const budget = opts.budget;
+  const useInferred = opts.personalizationEnabled !== false;
+  const prefs = (opts.tastePreferences ?? []).filter(
+    (p) => p.isExplicit || (useInferred && p.effectiveConfidence >= 0.25),
+  );
+  const dislikes = prefs.filter((p) => p.kind === "dislike");
+  const positivePrefs = prefs.filter(
+    (p) => p.kind === "dish" || p.kind === "ingredient" || p.kind === "cuisine" || p.kind === "spice",
+  );
 
   // Hard filter first: never allow blocked or closed-restaurant items into ranked results
   const safeDishes = dishes.filter(
@@ -340,8 +358,50 @@ export function rankDishesForContext<T extends RankableDish>(
       }
     }
 
-    const explanation =
-      reasons.length > 0
+    // Taste DNA adaptation: explicit dislikes always suppress and block inferred boosts
+    const dishHaystack = `${dish.name} ${dish.cuisine ?? ""}`.toLowerCase();
+    const matchedDislike = dislikes.find((d) => {
+      const term = d.value.trim().toLowerCase();
+      return term.length >= 2 && dishHaystack.includes(term);
+    });
+
+    if (matchedDislike) {
+      score -= 150;
+      reasons.unshift(`suppressed: matches explicit dislike (${matchedDislike.value})`);
+    } else if (positivePrefs.length > 0) {
+      let prefBoost = 0;
+      for (const p of positivePrefs) {
+        const term = p.value.trim().toLowerCase();
+        if (!term) continue;
+        if (p.kind === "spice") {
+          if (term === "mild" && dish.spiceLevel <= 1) {
+            prefBoost += 10 * p.effectiveConfidence;
+            reasons.push("matches mild spice preference");
+          } else if (term === "spicy" && dish.spiceLevel >= 3) {
+            prefBoost += 10 * p.effectiveConfidence;
+            reasons.push("matches spicy preference");
+          }
+          continue;
+        }
+        const tokens = term.split(/\s+/).filter((t) => t.length >= 3);
+        const matchesDirect = dishHaystack.includes(term);
+        const matchesToken = tokens.some((t) => dishHaystack.includes(t));
+        if (matchesDirect || matchesToken) {
+          const weight = p.kind === "cuisine" ? 14 : matchesDirect ? 22 : 16;
+          prefBoost += weight * p.effectiveConfidence;
+          reasons.unshift(
+            p.isExplicit
+              ? `matches preferred ${term}`
+              : `based on your ${term} history (${Math.round(p.effectiveConfidence * 100)}%)`,
+          );
+        }
+      }
+      score += Math.min(35, prefBoost);
+    }
+
+    const explanation = matchedDislike
+      ? `Suppressed: matches explicit dislike "${matchedDislike.value}"`
+      : reasons.length > 0
         ? `Ranked high: ${reasons.slice(0, 3).join(" · ")}`
         : `Safe match · ₹${dish.price} · ${eta}m ETA`;
 
@@ -462,4 +522,204 @@ export function formatCompanionContextForPrompt(
   return lines.length > 0
     ? `\n## Active Personal Companion Context\n${lines.join("\n")}\n`
     : "";
+}
+
+// ============================================================================
+// Phase 1 Intelligence Extensions (Cravings, Macro Ranges, Health-Aware)
+// ============================================================================
+
+const CRAVING_SYNONYM_MAP: Array<{ match: RegExp; keywords: string[] }> = [
+  {
+    match: /\b(creamy|malai|makhani|butter|rich)\b/i,
+    keywords: ["butter", "malai", "makhani", "korma", "paneer", "shahi"],
+  },
+  {
+    match: /\b(cheesy|cheese)\b/i,
+    keywords: ["cheese", "pizza", "paneer", "dosa", "pasta", "roll"],
+  },
+  {
+    match: /\b(spicy|teekha|hot|masaledar|fiery)\b/i,
+    keywords: ["tikka", "masala", "chilli", "schezwan", "vindaloo", "peri"],
+  },
+  {
+    match: /\b(light|gentle|easy|simple|sick|unwell|fever|cold|stomach|tabiyat|bimar)\b/i,
+    keywords: ["khichdi", "idli", "soup", "dal", "upma", "poha", "curd rice", "salad"],
+  },
+  {
+    match: /\b(crispy|crunchy)\b/i,
+    keywords: ["dosa", "vada", "tikki", "bhaji", "fries", "chaat", "pakora"],
+  },
+  {
+    match: /\b(comfort|cozy|rainy|baarish|barish|warm|garam)\b/i,
+    keywords: ["khichdi", "dal", "biryani", "pav bhaji", "soup", "curry", "paratha"],
+  },
+  {
+    match: /\b(momo|momos|dumpling|dumplings)\b/i,
+    keywords: ["momo", "dumpling", "noodle", "manchurian"],
+  },
+];
+
+export const GENTLE_FOOD_KEYWORDS = [
+  "khichdi",
+  "idli",
+  "upma",
+  "poha",
+  "dal",
+  "soup",
+  "curd",
+  "dosa",
+  "roti",
+];
+
+export function expandCravingKeywords(text: string): string[] {
+  const s = (text ?? "").trim();
+  if (!s) return [];
+  const out = new Set<string>();
+  for (const rule of CRAVING_SYNONYM_MAP) {
+    if (rule.match.test(s)) {
+      for (const kw of rule.keywords) out.add(kw);
+    }
+  }
+  return Array.from(out);
+}
+
+export function isHealthAwareRequest(text: string): boolean {
+  return /\b(sick|unwell|ill|fever|cold|cough|flu|stomach|nausea|headache|not feeling well|feeling low|tabiyat|bimar|bukhar|sardi|khasi)\b/i.test(
+    text ?? "",
+  );
+}
+
+export const HEALTH_SAFETY_PROMPT_RULE = `## Health-Aware Food Discovery Rules (STRICT — NOT Medical Advice)
+- Respond empathetically and ask at most one brief clarifying question about preferences, spice tolerance, or allergies if needed.
+- Suggest generally light, gentle, familiar options (e.g., khichdi, soup, idli, dal, simple rice meals) strictly from **available, safe catalogue items** matching the user's diet & allergen profile.
+- **NEVER** diagnose illness, prescribe diets, claim food cures/treats any disease, or override allergies/diet blocks.
+- For concerning or persistent symptoms (high fever, severe pain, dehydration, breathing trouble), politely recommend consulting a qualified medical professional.
+- If no gentle restaurant option is available, clearly say so and offer a simple home recipe + ingredient checklist.`;
+
+export interface EstimatedMacroRange {
+  kcalMin: number;
+  kcalMax: number;
+  proteinGramsMin: number;
+  proteinGramsMax: number;
+  carbsGramsMin: number;
+  carbsGramsMax: number;
+  fatGramsMin: number;
+  fatGramsMax: number;
+  source: "heuristic_estimate";
+  disclaimer: string;
+}
+
+export function estimateMacroRanges(dish: {
+  name: string;
+  vegType: string;
+  price?: number;
+  fitnessTags?: string[];
+}): EstimatedMacroRange {
+  const kcal = estimateDishNutrition(dish);
+  const n = dish.name.toLowerCase();
+
+  let proteinRatio: [number, number] = [0.1, 0.16];
+  let carbsRatio: [number, number] = [0.46, 0.58];
+  let fatRatio: [number, number] = [0.26, 0.36];
+
+  if (/tikka|tandoori|grilled|kebab|chicken|egg|fish|prawn/.test(n)) {
+    proteinRatio = [0.24, 0.34];
+    carbsRatio = [0.26, 0.4];
+    fatRatio = [0.28, 0.38];
+  } else if (/paneer|sprouts|dal|chole|rajma/.test(n)) {
+    proteinRatio = [0.16, 0.24];
+    carbsRatio = [0.38, 0.52];
+    fatRatio = [0.28, 0.4];
+  } else if (/salad/.test(n)) {
+    proteinRatio = [0.14, 0.22];
+    carbsRatio = [0.4, 0.56];
+    fatRatio = [0.22, 0.34];
+  } else if (/brownie|gulab|rasmalai|dessert|custard|chikki/.test(n)) {
+    proteinRatio = [0.05, 0.09];
+    carbsRatio = [0.56, 0.68];
+    fatRatio = [0.26, 0.36];
+  }
+
+  return {
+    kcalMin: kcal.minKcal,
+    kcalMax: kcal.maxKcal,
+    proteinGramsMin: Math.round((kcal.minKcal * proteinRatio[0]) / 4),
+    proteinGramsMax: Math.round((kcal.maxKcal * proteinRatio[1]) / 4),
+    carbsGramsMin: Math.round((kcal.minKcal * carbsRatio[0]) / 4),
+    carbsGramsMax: Math.round((kcal.maxKcal * carbsRatio[1]) / 4),
+    fatGramsMin: Math.round((kcal.minKcal * fatRatio[0]) / 9),
+    fatGramsMax: Math.round((kcal.maxKcal * fatRatio[1]) / 9),
+    source: "heuristic_estimate",
+    disclaimer:
+      "Illustrative estimate only — based on dish name heuristics, not verified restaurant nutrition.",
+  };
+}
+
+export function compareDishesNutrition(
+  dishA: { name: string; vegType: string; price: number; etaMinutes?: number; rating?: number; fitnessTags?: string[] },
+  dishB: { name: string; vegType: string; price: number; etaMinutes?: number; rating?: number; fitnessTags?: string[] },
+) {
+  const a = estimateMacroRanges(dishA);
+  const b = estimateMacroRanges(dishB);
+  const lowerKcal =
+    a.kcalMax < b.kcalMax ? dishA.name : b.kcalMax < a.kcalMax ? dishB.name : "similar";
+  const higherProtein =
+    a.proteinGramsMax > b.proteinGramsMax
+      ? dishA.name
+      : b.proteinGramsMax > a.proteinGramsMax
+        ? dishB.name
+        : "similar";
+  const cheaper =
+    dishA.price < dishB.price ? dishA.name : dishB.price < dishA.price ? dishB.name : "same price";
+
+  return {
+    dishA: { name: dishA.name, price: dishA.price, estimate: a },
+    dishB: { name: dishB.name, price: dishB.price, estimate: b },
+    summary: {
+      lowerEstimatedCalories: lowerKcal,
+      higherEstimatedProtein: higherProtein,
+      lowerPrice: cheaper,
+      disclaimer: "Illustrative estimate only — actual restaurant nutrition may differ significantly.",
+    },
+  };
+}
+
+export type PendingOrderTarget = "grocery" | "restaurant" | "both" | "none";
+
+/**
+ * Deterministic order-context router preventing an affirmative "yes" after a
+ * grocery summary from falling into restaurant `preview_order` / `place_order`.
+ */
+export function detectPendingOrderContext(params: {
+  foodCartCount: number;
+  groceryCartCount: number;
+  lastAssistantText?: string;
+  latestUserText?: string;
+}): PendingOrderTarget {
+  const { foodCartCount, groceryCartCount, lastAssistantText = "", latestUserText = "" } = params;
+  const assistantLower = lastAssistantText.toLowerCase();
+  const userLower = latestUserText.toLowerCase();
+
+  const assistantMentionedGrocery =
+    /\b(grocery order|grocery cart|grocery summary|ingredients|handling|free delivery coupon|10.?15 min|place_grocery_order)\b/.test(
+      assistantLower,
+    );
+  const assistantMentionedRestaurant =
+    /\b(confirmation_id|restaurant order|preview_order|place_order)\b/.test(assistantLower);
+
+  if (assistantMentionedGrocery && !assistantMentionedRestaurant) {
+    return "grocery";
+  }
+  if (assistantMentionedRestaurant && !assistantMentionedGrocery) {
+    return "restaurant";
+  }
+
+  if (/\b(grocer|grocerry|grocery|ingredient|samosa|pantry)\b/.test(userLower)) {
+    return "grocery";
+  }
+
+  if (groceryCartCount > 0 && foodCartCount === 0) return "grocery";
+  if (foodCartCount > 0 && groceryCartCount === 0) return "restaurant";
+  if (foodCartCount > 0 && groceryCartCount > 0) return "both";
+  return "none";
 }

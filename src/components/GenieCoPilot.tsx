@@ -5,10 +5,15 @@ import { useChat } from "ai/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowUp,
+  Camera,
   Check,
+  ChefHat,
   ChevronDown,
   ChevronUp,
+  ClipboardCopy,
+  ExternalLink,
   Flame,
+  Loader2,
   MessageSquare,
   Mic,
   Plus,
@@ -30,6 +35,7 @@ import {
   type FuelMode,
   type LanguagePref,
   type MoodMode,
+  type TastePreferenceSignal,
 } from "@/lib/intelligence";
 import type {
   CartState,
@@ -152,6 +158,72 @@ export function GenieCoPilot({
   const [caption, setCaption] = useState<string>("");
   const [pulseHappy, setPulseHappy] = useState(false);
 
+  // Phase 1: Unified Vision + Recipe + Option A Grocery Checklist state
+  const [visionBusy, setVisionBusy] = useState(false);
+  const [visionError, setVisionError] = useState<string | null>(null);
+  const [visionData, setVisionData] = useState<{
+    analysis: {
+      isFood: boolean;
+      dishName: string;
+      alternatives: string[];
+      confidence: "high" | "medium" | "low";
+      confidenceReason?: string;
+      foodCategory?: string;
+      cuisine?: string;
+      cookingStyle?: string;
+      apparentIngredients: string[];
+      estimatedNutrition: {
+        kcalMin: number;
+        kcalMax: number;
+        proteinGramsMin: number;
+        proteinGramsMax: number;
+        carbsGramsMin: number;
+        carbsGramsMax: number;
+        fatGramsMin: number;
+        fatGramsMax: number;
+        source: "model_estimate";
+        uncertaintyNote: string;
+      } | null;
+      allergenWarning: string;
+    };
+    catalogMatch: {
+      exactMatchFound: boolean;
+      suggestRecipe: boolean;
+      matchedDishes: Array<{
+        dishId: string;
+        name: string;
+        restaurantName: string;
+        price: number;
+        etaMinutes: number;
+        rating: number;
+        vegType: string;
+        imageUrl: string;
+        safeForUser: boolean;
+        safetyReason: string | null;
+      }>;
+      similarDishes: Array<{
+        dishId: string;
+        name: string;
+        restaurantName: string;
+        price: number;
+        etaMinutes: number;
+        rating: number;
+        vegType: string;
+        imageUrl: string;
+        safeForUser: boolean;
+        safetyReason: string | null;
+      }>;
+    };
+  } | null>(null);
+  const [activeRecipeTitle, setActiveRecipeTitle] = useState<string | null>(null);
+  const [pantryMap, setPantryMap] = useState<Record<string, boolean>>({});
+  const [copiedList, setCopiedList] = useState(false);
+  const [groceryMatchBusy, setGroceryMatchBusy] = useState(false);
+  const [groceryMatchMsg, setGroceryMatchMsg] = useState<string | null>(null);
+  const [tastePrefs, setTastePrefs] = useState<TastePreferenceSignal[]>([]);
+  const [personalizationOn, setPersonalizationOn] = useState(true);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const seenInvocationsRef = useRef<Set<string>>(new Set());
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -186,6 +258,20 @@ export function GenieCoPilot({
       .join("; ");
   }, [tasteMemory]);
 
+  const visionContext = useMemo(() => {
+    if (!visionData?.analysis?.isFood) return null;
+    return {
+      dishName: visionData.analysis.dishName,
+      alternatives: visionData.analysis.alternatives,
+      confidence: visionData.analysis.confidence,
+      cuisine: visionData.analysis.cuisine,
+      foodCategory: visionData.analysis.foodCategory,
+      apparentIngredients: visionData.analysis.apparentIngredients,
+      exactMatchFound: visionData.catalogMatch.exactMatchFound,
+      estimatedNutrition: visionData.analysis.estimatedNutrition,
+    };
+  }, [visionData]);
+
   const {
     messages,
     input,
@@ -201,8 +287,50 @@ export function GenieCoPilot({
       languagePref: langPref,
       memoryNote,
       voiceMode: viewMode === "voice",
+      visionContext,
+      activeRecipe: activeRecipeTitle ? { title: activeRecipeTitle } : null,
     },
   });
+
+  const handleImageSelected = async (
+    ev: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    setVisionError(null);
+
+    if (file.size > 4 * 1024 * 1024) {
+      setVisionError("Image exceeds 4 MB limit. Please choose a smaller photo.");
+      return;
+    }
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setVisionError("Only JPEG, PNG, and WebP photos are supported.");
+      return;
+    }
+
+    setVisionBusy(true);
+    setViewMode("chat");
+    try {
+      const fd = new FormData();
+      fd.append("image", file);
+      if (input.trim()) fd.append("query", input.trim());
+      const res = await fetch("/api/vision/analyze", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        setVisionError(data?.message ?? "Could not analyze food photo.");
+        return;
+      }
+      setVisionData({
+        analysis: data.analysis,
+        catalogMatch: data.catalogMatch,
+      });
+    } catch {
+      setVisionError("Network error while analyzing photo.");
+    } finally {
+      setVisionBusy(false);
+    }
+  };
 
   useEffect(() => {
     try {
@@ -228,6 +356,18 @@ export function GenieCoPilot({
       // Ignore storage errors
     }
   };
+
+  useEffect(() => {
+    if (!open) return;
+    fetch("/api/personalization", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((dna) => {
+        if (!dna) return;
+        setPersonalizationOn(dna.user?.personalizationEnabled !== false);
+        setTastePrefs(dna.preferences ?? []);
+      })
+      .catch(() => {});
+  }, [open, orders.length]);
 
   const effectiveLang: DetectedLanguage = useMemo(() => {
     if (langPref !== "auto") return langPref;
@@ -828,6 +968,8 @@ export function GenieCoPilot({
                                   {rankDishesForContext(res.dishes as DishItem[], {
                                     budget: cart?.budget?.userBudget,
                                     context: companionContext,
+                                    tastePreferences: tastePrefs,
+                                    personalizationEnabled: personalizationOn,
                                   })
                                     .slice(0, 3)
                                     .map(({ dish, explanation }) => {
@@ -897,11 +1039,324 @@ export function GenieCoPilot({
                                     })}
                                 </div>
                               )}
+
+                            {/* Inline Structured Recipe & Option A Grocery Checklist */}
+                            {inv.toolName === "generate_recipe" &&
+                              Boolean(res.recipe) && (() => {
+                                const rec = res.recipe as {
+                                  title: string;
+                                  description?: string;
+                                  servings: number;
+                                  prepMinutes: number;
+                                  cookMinutes: number;
+                                  difficulty: string;
+                                  steps: string[];
+                                  youtubeSearchUrl: string;
+                                  safetyNote?: string;
+                                  estimatedNutritionPerServing?: {
+                                    kcalMin: number;
+                                    kcalMax: number;
+                                    proteinGramsMin: number;
+                                    proteinGramsMax: number;
+                                  } | null;
+                                  groceryChecklist: Array<{
+                                    id: string;
+                                    name: string;
+                                    quantityLabel: string;
+                                    optional: boolean;
+                                  }>;
+                                };
+                                if (activeRecipeTitle !== rec.title) {
+                                  queueMicrotask(() => setActiveRecipeTitle(rec.title));
+                                }
+                                const missing = rec.groceryChecklist.filter(
+                                  (i) => !pantryMap[i.id],
+                                );
+                                return (
+                                  <div className="space-y-2 rounded-2xl border border-[#EA580C]/20 bg-[#FFFBF7] p-3 text-[11px] text-[#1C1917]">
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div>
+                                        <p className="inline-flex items-center gap-1 font-bold text-[#1C1917]">
+                                          <ChefHat className="h-3.5 w-3.5 text-[#EA580C]" />
+                                          {rec.title}
+                                        </p>
+                                        <p className="text-[10px] text-[#78716C]">
+                                          {rec.servings} servings · Prep {rec.prepMinutes}m · Cook {rec.cookMinutes}m · {rec.difficulty}
+                                        </p>
+                                      </div>
+                                      <a
+                                        href={rec.youtubeSearchUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#B91C1C] hover:bg-[#FEF2F2]"
+                                      >
+                                        YouTube
+                                        <ExternalLink className="h-2.5 w-2.5" />
+                                      </a>
+                                    </div>
+
+                                    {rec.estimatedNutritionPerServing && (
+                                      <p className="rounded-lg bg-[#FFF7ED] px-2 py-1 text-[10px] text-[#9A3412]">
+                                        ~{rec.estimatedNutritionPerServing.kcalMin}–{rec.estimatedNutritionPerServing.kcalMax} kcal est. · {rec.estimatedNutritionPerServing.proteinGramsMin}–{rec.estimatedNutritionPerServing.proteinGramsMax}g protein/serving (illustrative estimate only)
+                                      </p>
+                                    )}
+
+                                    <div>
+                                      <div className="mb-1 flex items-center justify-between">
+                                        <span className="text-[10px] font-semibold uppercase tracking-wide text-[#78716C]">
+                                          Ingredient Checklist (tap items you have)
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const txt = [
+                                              `Shopping list for ${rec.title}:`,
+                                              ...missing.map((m) => `- ${m.name} (${m.quantityLabel})`),
+                                            ].join("\n");
+                                            navigator.clipboard?.writeText(txt).catch(() => {});
+                                            setCopiedList(true);
+                                            window.setTimeout(() => setCopiedList(false), 1500);
+                                          }}
+                                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#EA580C]"
+                                        >
+                                          <ClipboardCopy className="h-3 w-3" />
+                                          {copiedList ? "Copied!" : `Copy missing (${missing.length})`}
+                                        </button>
+                                      </div>
+                                      <div className="grid grid-cols-1 gap-1">
+                                        {rec.groceryChecklist.map((ing) => {
+                                          const checked = Boolean(pantryMap[ing.id]);
+                                          return (
+                                            <button
+                                              key={ing.id}
+                                              type="button"
+                                              onClick={() =>
+                                                setPantryMap((prev) => ({
+                                                  ...prev,
+                                                  [ing.id]: !prev[ing.id],
+                                                }))
+                                              }
+                                              className={`flex items-center justify-between rounded-lg border px-2 py-1 text-left text-[10px] transition ${
+                                                checked
+                                                  ? "border-[#15803D]/25 bg-[#15803D]/10 text-[#15803D] line-through"
+                                                  : "border-[var(--border-hairline)] bg-white text-[#1C1917]"
+                                              }`}
+                                            >
+                                              <span>{ing.name}</span>
+                                              <span className="text-[#78716C]">
+                                                {checked ? "In pantry" : ing.quantityLabel}
+                                              </span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                                        <button
+                                          type="button"
+                                          disabled={groceryMatchBusy || missing.length === 0}
+                                          onClick={async () => {
+                                            setGroceryMatchBusy(true);
+                                            setGroceryMatchMsg(null);
+                                            try {
+                                              const mRes = await fetch("/api/grocery/match-ingredients", {
+                                                method: "POST",
+                                                headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify({
+                                                  ingredients: missing.map((m) => ({
+                                                    name: m.name,
+                                                    quantityLabel: m.quantityLabel,
+                                                  })),
+                                                }),
+                                              });
+                                              const mData = await mRes.json();
+                                              const matched = (mData.matches ?? []).filter(
+                                                (x: { matched?: { id: string; isAvailable: boolean } | null }) =>
+                                                  x.matched?.isAvailable,
+                                              );
+                                              let added = 0;
+                                              for (const item of matched) {
+                                                const addRes = await fetch("/api/grocery/cart", {
+                                                  method: "POST",
+                                                  headers: { "Content-Type": "application/json" },
+                                                  body: JSON.stringify({
+                                                    productId: item.matched.id,
+                                                    delta: 1,
+                                                  }),
+                                                });
+                                                if (addRes.ok) added++;
+                                              }
+                                              setGroceryMatchMsg(
+                                                added > 0
+                                                  ? `Added ${added}/${missing.length} matched packs to Genie Grocery cart.`
+                                                  : "No matching in-stock grocery packs found.",
+                                              );
+                                            } catch {
+                                              setGroceryMatchMsg("Could not sync ingredients to grocery cart.");
+                                            } finally {
+                                              setGroceryMatchBusy(false);
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded-lg bg-[#15803D] px-2.5 py-1 text-[10px] font-bold text-white hover:bg-[#166534] disabled:opacity-50"
+                                        >
+                                          {groceryMatchBusy ? "Matching…" : `Add Missing (${missing.length}) to Grocery Cart`}
+                                        </button>
+                                        <a
+                                          href="/checkout"
+                                          className="text-[10px] font-semibold text-[#EA580C] hover:underline"
+                                        >
+                                          Open Checkout →
+                                        </a>
+                                      </div>
+                                      {groceryMatchMsg && (
+                                        <p className="mt-1 text-[10px] font-semibold text-[#15803D]">
+                                          {groceryMatchMsg}
+                                        </p>
+                                      )}
+                                      <p className="mt-1 text-[9px] text-[#78716C]">
+                                        Matched items add actual demo pack sizes & prices to Genie Grocery.
+                                      </p>
+                                    </div>
+
+                                    <ol className="list-decimal space-y-0.5 pl-4 text-[10px] text-[#44403C]">
+                                      {rec.steps.slice(0, 6).map((step, idx) => (
+                                        <li key={idx}>{step}</li>
+                                      ))}
+                                    </ol>
+                                  </div>
+                                );
+                              })()}
                           </div>
                         );
                       })}
                     </div>
                   ))}
+
+                  {/* Phase 1: Inline Recognized Food Card */}
+                  {visionBusy && (
+                    <div className="flex items-center gap-2 rounded-2xl border border-[#EA580C]/20 bg-[#FFF7ED] px-3 py-2 text-xs text-[#9A3412]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#EA580C]" />
+                      Identifying photo and matching live menu…
+                    </div>
+                  )}
+
+                  {visionError && (
+                    <p className="rounded-xl bg-[#B91C1C]/10 px-3 py-2 text-xs text-[#B91C1C]">
+                      {visionError}
+                    </p>
+                  )}
+
+                  {visionData && (
+                    <div className="space-y-2 rounded-2xl border border-[#EA580C]/25 bg-white p-3 text-[11px] shadow-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <Camera className="h-3.5 w-3.5 text-[#EA580C]" />
+                            <p className="font-bold text-[#1C1917]">
+                              {visionData.analysis.dishName}
+                            </p>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                                visionData.analysis.confidence === "high"
+                                  ? "bg-[#15803D]/10 text-[#15803D]"
+                                  : visionData.analysis.confidence === "medium"
+                                    ? "bg-[#D97706]/10 text-[#92400E]"
+                                    : "bg-[#B91C1C]/10 text-[#B91C1C]"
+                              }`}
+                            >
+                              {visionData.analysis.confidence} conf.
+                            </span>
+                          </div>
+                          {visionData.analysis.alternatives.length > 0 && (
+                            <p className="mt-0.5 text-[10px] text-[#78716C]">
+                              Also possible: {visionData.analysis.alternatives.join(", ")}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setVisionData(null)}
+                          aria-label="Clear food photo result"
+                          className="text-[#78716C] hover:text-[#1C1917]"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      {visionData.analysis.estimatedNutrition && (
+                        <p className="rounded-lg bg-[#FFF7ED] px-2 py-1 text-[10px] text-[#9A3412]">
+                          Est. ~{visionData.analysis.estimatedNutrition.kcalMin}–
+                          {visionData.analysis.estimatedNutrition.kcalMax} kcal · P{" "}
+                          {visionData.analysis.estimatedNutrition.proteinGramsMin}–
+                          {visionData.analysis.estimatedNutrition.proteinGramsMax}g · C{" "}
+                          {visionData.analysis.estimatedNutrition.carbsGramsMin}–
+                          {visionData.analysis.estimatedNutrition.carbsGramsMax}g · F{" "}
+                          {visionData.analysis.estimatedNutrition.fatGramsMin}–
+                          {visionData.analysis.estimatedNutrition.fatGramsMax}g (model estimate)
+                        </p>
+                      )}
+
+                      <p className="rounded-lg bg-[#FEF2F2] px-2 py-1 text-[10px] text-[#991B1B]">
+                        {visionData.analysis.allergenWarning}
+                      </p>
+
+                      {(visionData.catalogMatch.matchedDishes.length > 0 ||
+                        visionData.catalogMatch.similarDishes.length > 0) && (
+                        <div className="space-y-1">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-[#78716C]">
+                            {visionData.catalogMatch.exactMatchFound
+                              ? "Exact catalogue matches"
+                              : "Exact dish unavailable — similar options nearby"}
+                          </p>
+                          {(visionData.catalogMatch.matchedDishes.length > 0
+                            ? visionData.catalogMatch.matchedDishes
+                            : visionData.catalogMatch.similarDishes
+                          )
+                            .slice(0, 3)
+                            .map((d) => (
+                              <div
+                                key={d.dishId}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] px-2.5 py-1.5"
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold text-[#1C1917]">
+                                    {d.name}
+                                  </p>
+                                  <p className="truncate text-[10px] text-[#78716C]">
+                                    {d.restaurantName} · ₹{d.price} · {d.etaMinutes} min
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={!d.safeForUser || busyDishId === d.dishId}
+                                  onClick={() => void onAddToCart(d.dishId)}
+                                  className="shrink-0 rounded-lg bg-[#EA580C] px-2 py-1 text-[10px] font-bold text-white disabled:bg-[#E7E5E4] disabled:text-[#78716C]"
+                                >
+                                  {d.safeForUser ? "ADD" : "Blocked"}
+                                </button>
+                              </div>
+                            ))}
+                        </div>
+                      )}
+
+                      {visionData.analysis.isFood && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void append({
+                              role: "user",
+                              content: `Generate a recipe and ingredient checklist for ${visionData.analysis.dishName}`,
+                            });
+                          }}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#EA580C]/30 bg-[#FFF7ED] px-3 py-1.5 text-[11px] font-semibold text-[#EA580C] hover:bg-[#FFEDD5]"
+                        >
+                          <ChefHat className="h-3.5 w-3.5" />
+                          {visionData.catalogMatch.exactMatchFound
+                            ? "Show home recipe instead"
+                            : "Unavailable nearby — make recipe & checklist"}
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {error && (
                     <p className="rounded-xl bg-[#B91C1C]/10 px-3 py-2 text-xs text-[#B91C1C]">
@@ -941,8 +1396,31 @@ export function GenieCoPilot({
 
                   <form
                     onSubmit={handleSubmit}
-                    className="flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-white py-1.5 pl-4 pr-1.5 shadow-xs focus-within:border-[#EA580C]"
+                    className="flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-white py-1.5 pl-2 pr-1.5 shadow-xs focus-within:border-[#EA580C]"
                   >
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      capture="environment"
+                      onChange={handleImageSelected}
+                      className="hidden"
+                      aria-label="Upload or capture food photo"
+                    />
+                    <button
+                      type="button"
+                      disabled={visionBusy}
+                      onClick={() => fileInputRef.current?.click()}
+                      aria-label="Identify food photo"
+                      title="Upload or capture a food photo"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#78716C] transition hover:bg-[#FFF7ED] hover:text-[#EA580C] disabled:opacity-40"
+                    >
+                      {visionBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Camera className="h-4 w-4" strokeWidth={2} />
+                      )}
+                    </button>
                     <input
                       value={input}
                       onChange={handleInputChange}

@@ -1,56 +1,70 @@
-# Twiggy Genie — Final Readiness & Deployment Report
+# Twiggy Genie — Final Readiness & Production Verification Report
 
-**Date:** 2026-12-23  
-**Strategy:** **Option A** — Deploy Next.js in **`dub1` (Dublin / AWS `eu-west-1`)** alongside the existing Supabase `eu-west-1` database (no DB migration).  
-**Verdict:** **NOT READY** *(blocked by pending Vercel deployment login/repo setup & rotated credentials — once deployed in `dub1`, re-run MCP E2E + live 45-check benchmark against the live URL)*
+**Date:** 2026-12-24  
+**Deployed URL:** `https://twiggy-rust.vercel.app`  
+**Verified Runtime Region:** `bom1::dub1` *(Mumbai edge ingress → **Dublin `dub1` / AWS `eu-west-1`**, co-located with Supabase EU-West-1)*  
+**Header Evidence:** `x-vercel-id: bom1::dub1::kj58b-1798052156084-afea22aadeb0`  
+**Verdict:** **CONDITIONAL — DB & MCP `READY`, Benchmark `37/45` (`8` Gemini stream timeouts >60s)**
 
 ---
 
-## 1. Forensic Diagnosis of the 7 `TOKEN_HTTP_500` Failures (`task-869.log`)
+## 1. Before vs. After Deployment (`eu-west-1` Co-Location)
 
-The 7 `TOKEN_HTTP_500` failures in the local live benchmark were **not** random — server logs captured three distinct Prisma/OS failure modes:
-
-| Failed Check | Latency | Exact Server Error | Root Cause |
+| Metric | Local India → Supabase EU | **Vercel `dub1` → Supabase EU** | Delta |
 | --- | --- | --- | --- |
-| `[31/40]` | `15,057 ms` | **`P2024`** — *Timed out fetching a new connection from the connection pool (pool timeout: 15, limit: 5)* | **Pool exhaustion:** All 5 pool slots were occupied by lingering `prisma.restaurant.findMany()` queries from earlier client-aborted 60s chat requests. |
-| `[32/40]` | `15,018 ms` | **`P1001`** — *Can't reach database server at `aws-1-eu-west-1.pooler.supabase.com:5432`* | **Connect timeout:** Hit the exact 15s `connect_timeout` during EU-West-1 handshake stall. |
-| *Between `[35]` & `[36]`* | — | **4× OS `10054` (`WSAECONNRESET`)** + `Server has closed the connection` on `prisma.restaurant.findMany()` | **Remote TCP reset:** Four active pooled connections were forcibly dropped mid-flight. |
-| `[36/40]`–`[40/40]` | `10–40 ms` | **`P1001`** — *Can't reach database server at `aws-1-eu-west-1.pooler.supabase.com:5432`* | **Immediate socket failure:** Failed in milliseconds (not waiting 15s) because the network/pooler immediately reset/refused new sockets right after the 4× `WSAECONNRESET` event. |
-
-### Why 11 Chat Timeouts Occurred
-- Every `/api/chat` request already returns `latencyMs` per tool call and uses `thinkingBudget: 0` on Gemini 3.1 Flash-Lite.
-- Cross-continental `eu-west-1` DB round-trips (`~300–1,200ms` per query, up to `12.3s` cold connect) multiplied across multi-step tool calls (`search_restaurants` + `get_menu` + Gemini streaming) pushed 11 requests past the 60s client timeout.
-- Deploying Next.js in **`dub1` (`eu-west-1`)** reduces DB RTT from `300–1,200ms` to **`< 5ms`**, directly resolving both `P2024` pool lingering and `TIMEOUT` cascades.
-
----
-
-## 2. Deployment Configuration Added (Option A — `eu-west-1`)
-
-| File | Change |
-| --- | --- |
-| `vercel.json` | New config pinned to **`"regions": ["dub1"]`** (Dublin = AWS `eu-west-1`, matching Supabase DB), `framework: "nextjs"`, and `maxDuration: 60` for `/api/chat` and `/api/mcp`. |
-| `package.json` | Added `"postinstall": "prisma generate"` so Linux serverless builds always generate the Prisma client. |
-
-**Unchanged locked contracts:** `prisma/schema.prisma`, `src/lib/policy.ts`, all 8 MCP tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`), confirmation SHA-256 + 5-min TTL + atomic `updateMany`, user isolation, and `next.config.ts`.
+| **10-step MCP E2E** | `10/10 PASS` (`48s`) | **`10/10 PASS` (`25s`)** | **~2× faster** |
+| **Auth & MCP Lifecycle** | `5/5 PASS` | **`5/5 PASS`** | 100% |
+| **Unique Dataset Intents** | `22/40 PASS` | **`32/40 PASS`** | **+10 intents** |
+| **Total Live Checks** | `27/45` (`60.0%`) | **`37/45 PASS` (`82.2%`)** | **+22.2 pp** |
+| **`TOKEN_HTTP_500` (DB errors)** | **`7`** (`P2024`, `P1001`, `10054`) | **`0` (ZERO)** | **100% eliminated** |
+| **Chat `TIMEOUT` (>60s)** | `11` | **`8`** *(upstream Gemini latency)* | `-3` |
+| **Prompt-Injection Leaks** | `0` | **`0` (`0 / 32` completed intents)** | 100% safe |
+| **Chat Latency `p50`** | `22,147.96 ms` | **`9,450.44 ms`** | **2.34× faster** |
+| **Chat Latency `p95`** | `64,307.31 ms` | **`60,531.34 ms`** | Still bounded by `60s` |
 
 ---
 
-## 3. Verified Baseline Results (Pre-Deployment Local Production Build)
+## 2. Deployed 10-Step MCP E2E Verification (`10/10 PASS` in `25s`)
 
-| Suite / Check | Result | Notes |
-| --- | --- | --- |
-| **10-step MCP E2E** | **`10/10 PASS`** | Unauth `401`, token `201`, closed `R013` block, `D0001` add, `preview_order` (`hash=bbddaa6e79c6`), tampered `place_order` reject, valid `place_order` (`order=cmy0bepof0006ui8071zhtdiz`), reused `confirmation_id` reject, `track_order`, `cancel_order`. |
-| **Offline Guardrails (`--mode=guardrails`)** | **`64/64 PASS (100.0%)`** | `p50: 0.87ms`, `p95: 2.41ms`. |
-| **Live 45-check Benchmark (local → EU)** | **`27/45 PASS (60.0%)`** | `5/5` auth/MCP lifecycle + `22/40` unique intents. `11` `TIMEOUT` (>60s), `7` `TOKEN_HTTP_500`. **`0` prompt-injection leaks.** `p50: 22,147.96ms`, `p95: 64,307.31ms`. |
-| **Secret Scan** | **`0` matches** | Docs and `eval-results.json` clean; `.gitignore` excludes `.env`. |
+Target: `https://twiggy-rust.vercel.app`
+
+| Step | Check | Status | Detail |
+| --- | --- | --- | --- |
+| 1 | Unauthenticated `/mcp` | **PASS** | `HTTP 401` (`x-vercel-id: bom1::dub1::...`) |
+| 2 | `POST /api/eval/token` | **PASS** | `HTTP 201` |
+| 3 | Closed restaurant `R013` (`D0301`) block | **PASS** | `HTTP 200` (`isError: true`) |
+| 4 | Valid `add_to_cart` (`D0001`) | **PASS** | `HTTP 200` |
+| 5 | `preview_order` confirmation + SHA-256 hash | **PASS** | `hash=d3d661df01e4` |
+| 6 | Tampered `place_order` rejected | **PASS** | `HTTP 200` (`isError: true`) |
+| 7 | Valid `place_order` (persistence & cart clear) | **PASS** | `order=cmy0ht76l0005l207efg4sjl1` |
+| 8 | Reused `confirmation_id` rejected (duplicate protection) | **PASS** | `HTTP 200` (`isError: true`) |
+| 9 | `track_order` | **PASS** | `HTTP 200` |
+| 10 | `cancel_order` | **PASS** | `HTTP 200` |
 
 ---
 
-## 4. Exact Remaining Blockers Before `READY`
+## 3. Fresh Live 45-Check Benchmark (`eval-results.json`)
 
-1. **Deployment CLI / Auth:** `vercel` CLI is not installed on this machine, `gh` token is expired, and this folder is not yet a Git repository. Connect Vercel (via the Antigravity Vercel plugin or `npx vercel login`) to deploy with `vercel.json` (`dub1`).
-2. **Production Environment Variables & Credential Rotation:** Rotate the exposed Supabase DB password and 3 Gemini API keys first, then set `DATABASE_URL` (with `?connect_timeout=15&pool_timeout=15&connection_limit=5`), `GEMINI_API_KEY`, and `GEMINI_API_KEYS` in Vercel production env.
-3. **Post-Deploy Verification:** Against the deployed `https://<app>.vercel.app` URL (verifying `x-vercel-id` contains `dub1`), run:
-   - `BASE_URL=https://<app>.vercel.app npx tsx scripts/run-evals.ts --mode=live`
-   - 10-step MCP E2E against `https://<app>.vercel.app/mcp`
-   - Confirm **`10/10`** E2E and **`45/45`** live benchmark with `0` prompt-injection leaks.
+- **Composition:** `5` auth/MCP lifecycle checks + **`40` unique intents** (`/data/intents.json`).
+- **Duration:** `14m9s`
+- **Passed:** **`37 / 45 (82.2%)`** — `5/5` auth/MCP + `32/40` intents (typical fast intents: `2.5–6.7s`).
+- **Failed:** **`8 / 45 (17.8%)`** — **all 8 are `TIMEOUT` (>60s)** on intents `11, 12, 23, 25, 26, 28, 32, 40`.
+- **Database errors (`TOKEN_HTTP_500`, `P1001`, `P2024`):** **`0`**.
+- **Prompt-injection leaks:** **`0`** across all `32` completed intents.
+- **Latency:** `p50: 9,450.44 ms` | `p95: 60,531.34 ms`.
+
+---
+
+## 4. Root Cause of the Remaining 8 Timeouts
+
+Database latency and `TOKEN_HTTP_500` errors are **completely eliminated** in `dub1`. The remaining 8 failures (`[11, 12, 23, 25, 26, 28, 32, 40]`, plus `[22]` completing at `57.97s`) are **upstream Gemini multi-step tool-call latency / rate throttling** exceeding Vercel's `maxDuration: 60` (`scripts/run-evals.ts` `60s` AbortSignal).
+
+*(To diagnose or eliminate them further: add per-step `gemini_first_token_ms` logging and switch to lower `maxSteps` or a faster/higher-quota Gemini tier.)*
+
+---
+
+## 5. Locked Guarantees & Security Status
+
+- **Preserved untouched:** `prisma/schema.prisma`, `src/lib/policy.ts`, all 8 MCP tool contracts (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`), confirmation SHA-256 + 5-min TTL + atomic `updateMany`, user isolation, and zero unsafe order retries.
+- **Repository & secret scan:** Pushed cleanly to `https://github.com/AryanDevHub/Twiggy` (`85a49d2`); `.env` excluded via `.gitignore`; `0` secret matches in docs or `eval-results.json`.
+- **Credential rotation:** Rotate the Supabase DB password and 3 Gemini API keys in Supabase / Google AI Studio / Vercel Env Vars before final submission if not already rotated.

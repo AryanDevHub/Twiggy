@@ -8,6 +8,7 @@ import {
   placeOrder,
   trackOrder,
 } from "@/lib/commerce";
+import { recordUserEvent, upsertPreference } from "@/lib/personalization";
 
 const placeOrderSchema = z.object({
   confirmationId: z.string().trim().min(1).optional(),
@@ -77,6 +78,29 @@ export async function POST(req: NextRequest) {
         parsed.data.confirmationId ?? parsed.data.confirmation_id,
       deliveryAddress: parsed.data.deliveryAddress,
     });
+    if (auth.user.personalizationEnabled) {
+      const items = Array.isArray(order.items)
+        ? (order.items as Array<{ name?: string; quantity?: number }>)
+        : [];
+      void recordUserEvent({
+        userId: auth.user.id,
+        eventType: "order_placed",
+        label: order.restaurant.name,
+        metadata: { orderId: order.order_id, totalAmount: order.totalAmount },
+      }).catch(() => {});
+      for (const it of items.slice(0, 5)) {
+        if (it?.name) {
+          void upsertPreference({
+            userId: auth.user.id,
+            kind: "dish",
+            value: it.name,
+            source: "order_history",
+            isExplicit: false,
+          }).catch(() => {});
+        }
+      }
+    }
+
     return NextResponse.json(order, { status: 201 });
   } catch (err) {
     if (err instanceof CommerceError) {

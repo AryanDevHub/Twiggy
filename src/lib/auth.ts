@@ -67,11 +67,18 @@ export async function getAuthenticatedUser(
   const token = extractTokenFromRequest(req);
   if (!token) return null;
 
-  return withReadOnlyDbRetry(() =>
+  const user = await withReadOnlyDbRetry(() =>
     prisma.user.findUnique({
       where: { token },
     }),
   );
+  if (!user) return null;
+
+  if (user.sessionExpiresAt && user.sessionExpiresAt.getTime() <= Date.now()) {
+    return null;
+  }
+
+  return user;
 }
 
 export async function requireAuthenticatedUser(

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -9,6 +10,7 @@ import {
   Search,
   ShieldAlert,
   ShoppingBag,
+  ShoppingBasket,
   Utensils,
   X,
 } from "lucide-react";
@@ -348,6 +350,23 @@ export function MarketplaceNavbar({
               </AnimatePresence>
             </div>
           )}
+
+          {/* Genie Grocery Link */}
+          <Link
+            href="/grocery"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#15803D]/25 bg-[#F0FDF4] px-3.5 py-2 text-xs font-semibold text-[#15803D] transition-colors hover:bg-[#DCFCE7]"
+          >
+            <ShoppingBasket className="h-4 w-4" strokeWidth={2} />
+            <span>Grocery</span>
+          </Link>
+
+          {/* Taste DNA / Sign In Link */}
+          <Link
+            href="/profile"
+            className="hidden items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] px-3 py-2 text-xs font-semibold text-[#57534E] transition-colors hover:border-[#EA580C] hover:text-[#EA580C] sm:inline-flex"
+          >
+            Taste DNA
+          </Link>
 
           {/* Live Cart Button */}
           <button
