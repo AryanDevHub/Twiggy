@@ -86,16 +86,18 @@ export function MarketplaceNavbar({
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 lg:px-8">
         {/* Left: Brand + Location Selector */}
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EA580C] text-[#FFFFFF]">
-              <Utensils className="h-[18px] w-[18px]" strokeWidth={2} />
-            </span>
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/images/twiggy-genie-logo.jpg"
+              alt="Twiggy Genie"
+              className="h-10 w-10 shrink-0 rounded-xl border border-[var(--border-hairline)] bg-white object-contain p-0.5 shadow-xs"
+            />
             <div className="leading-tight">
               <span className="font-serif text-xl font-semibold tracking-tight text-[#1C1917]">
-                Twiggy
+                Twiggy Genie
               </span>
               <span className="block text-[10px] font-medium text-[#78716C]">
-                Safe dining marketplace
+                Safe dining &amp; grocery AI
               </span>
             </div>
           </div>
@@ -363,9 +365,10 @@ export function MarketplaceNavbar({
           {/* Taste DNA / Sign In Link */}
           <Link
             href="/profile"
-            className="hidden items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] px-3 py-2 text-xs font-semibold text-[#57534E] transition-colors hover:border-[#EA580C] hover:text-[#EA580C] sm:inline-flex"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] px-2.5 py-2 text-xs font-semibold text-[#57534E] transition-colors hover:border-[#EA580C] hover:text-[#EA580C] sm:px-3"
           >
-            Taste DNA
+            <span className="hidden sm:inline">Taste DNA</span>
+            <span className="sm:hidden">Profile</span>
           </Link>
 
           {/* Live Cart Button */}

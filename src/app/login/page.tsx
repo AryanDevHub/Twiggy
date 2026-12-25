@@ -69,14 +69,16 @@ export default function LoginPage() {
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF8F5] px-4 py-10 text-[#1C1917]">
-      <Link href="/" className="mb-6 flex items-center gap-2.5">
-        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EA580C] text-white shadow-sm">
-          <Utensils className="h-5 w-5" strokeWidth={2} />
-        </span>
+      <Link href="/" className="mb-6 flex items-center gap-3">
+        <img
+          src="/images/twiggy-genie-logo.jpg"
+          alt="Twiggy Genie"
+          className="h-12 w-12 rounded-2xl border border-[var(--border-hairline)] bg-white object-contain p-0.5 shadow-sm"
+        />
         <div>
           <span className="font-serif text-2xl font-bold leading-none">Twiggy Genie</span>
           <span className="block text-[11px] font-medium text-[#78716C]">
-            Personal Food & Grocery Companion
+            Personal Food &amp; Grocery Companion
           </span>
         </div>
       </Link>

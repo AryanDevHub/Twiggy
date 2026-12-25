@@ -72,14 +72,23 @@ export function RestaurantCard({
           </div>
         )}
 
-        {/* Bottom subtle gradient for price callout */}
-        <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-[#1C1917]/75 to-transparent" />
+        {/* Bottom subtle gradient for price & availability callout */}
+        <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#1C1917]/85 via-[#1C1917]/35 to-transparent" />
 
-        {restaurant.minDishPrice !== undefined && (
-          <span className="absolute bottom-2.5 left-3 font-mono text-xs font-bold tracking-tight text-[#FAF8F5] tabular-nums">
-            Dishes from ₹{restaurant.minDishPrice}
-          </span>
-        )}
+        <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
+          {restaurant.minDishPrice !== undefined ? (
+            <span className="font-mono text-xs font-bold tracking-tight text-[#FAF8F5] tabular-nums drop-shadow-sm">
+              Dishes from ₹{restaurant.minDishPrice}
+            </span>
+          ) : (
+            <span />
+          )}
+          {restaurant.isOpen && (
+            <span className="rounded-full bg-[#FFFFFF]/20 px-2 py-0.5 text-[10px] font-semibold text-[#FAF8F5] backdrop-blur-sm">
+              Open Now
+            </span>
+          )}
+        </div>
 
         {!restaurant.isOpen && (
           <div className="absolute inset-0 flex items-center justify-center bg-[#1C1917]/55 backdrop-blur-[1px]">

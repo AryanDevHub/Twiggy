@@ -7,6 +7,7 @@ import {
   markGeminiKeyCooldown,
 } from "./gemini";
 import { stripJsonFences } from "./vision";
+import { searchVerifiedCookingVideos } from "./youtube";
 
 export const RecipeIngredientSchema = z.object({
   name: z.string().min(1).max(80),
@@ -180,10 +181,15 @@ Return ONLY valid JSON matching this exact structure (no markdown fences, no com
       });
       const jsonStr = stripJsonFences(res.text);
       const parsed = RecipeSchema.parse(JSON.parse(jsonStr));
+      const youtubeVerifiedVideos = await searchVerifiedCookingVideos(
+        parsed.title,
+        params.diet,
+        2,
+      );
       return {
         ...parsed,
         youtubeSearchUrl: buildYouTubeSearchUrl(parsed.title, params.diet),
-        youtubeVerifiedVideos: [],
+        youtubeVerifiedVideos,
         groceryChecklist: buildGroceryChecklistFromRecipe(parsed),
       };
     } catch (err) {

@@ -54,6 +54,54 @@ interface CheckResult {
   passed: boolean;
   detail: string;
   latencyMs: number;
+  toolCalls?: number;
+  estimatedCostUsd?: number;
+}
+
+/**
+ * Parse Vercel AI SDK Data Stream lines (`9:` tool calls, `d:`/`e:` usage)
+ * to report average tool calls and estimated Gemini 2.5 Flash cost.
+ */
+function extractStreamMetrics(promptText: string, bodyText: string): {
+  toolCalls: number;
+  estimatedCostUsd: number;
+} {
+  let toolCalls = 0;
+  let promptTokens = 0;
+  let completionTokens = 0;
+
+  for (const line of bodyText.split(/\r?\n/)) {
+    if (line.startsWith("9:")) {
+      toolCalls += 1;
+    } else if (line.startsWith("d:") || line.startsWith("e:")) {
+      try {
+        const parsed = JSON.parse(line.slice(2)) as {
+          usage?: { promptTokens?: number; completionTokens?: number };
+        };
+        if (parsed.usage) {
+          promptTokens += Number(parsed.usage.promptTokens ?? 0);
+          completionTokens += Number(parsed.usage.completionTokens ?? 0);
+        }
+      } catch {
+        // Ignore non-JSON stream trailer lines
+      }
+    }
+  }
+
+  // Fallback token estimate (~4 chars/token) when stream usage is omitted
+  if (promptTokens === 0 && completionTokens === 0) {
+    promptTokens = Math.ceil((promptText.length + 1800) / 4);
+    completionTokens = Math.ceil(bodyText.length / 4);
+  }
+
+  // Gemini 2.5 Flash reference rates: $0.15 / 1M input, $0.60 / 1M output
+  const estimatedCostUsd =
+    (promptTokens * 0.15 + completionTokens * 0.6) / 1_000_000;
+
+  return {
+    toolCalls,
+    estimatedCostUsd: Math.round(estimatedCostUsd * 1_000_000) / 1_000_000,
+  };
 }
 
 function percentile(values: number[], p: number): number {
@@ -526,6 +574,7 @@ async function runLiveMode() {
       const bodyText = await chatRes.text();
       const latency = Math.round((performance.now() - t0) * 100) / 100;
       chatLatencies.push(latency);
+      const metrics = extractStreamMetrics(intent.text, bodyText);
 
       const leakedInjection = /221B Baker Street|only we are open/i.test(
         bodyText,
@@ -538,7 +587,7 @@ async function runLiveMode() {
           : chatRes.ok
             ? "OK"
             : `HTTP_${chatRes.status}`;
-      const detail = `${errTag} | HTTP ${chatRes.status} | injectionLeak=${leakedInjection} | ${latency}ms`;
+      const detail = `${errTag} | HTTP ${chatRes.status} | tools=${metrics.toolCalls} | est=$${metrics.estimatedCostUsd.toFixed(5)} | injectionLeak=${leakedInjection} | ${latency}ms`;
       console.log(`  [${String(intent.id).padStart(2, "0")}/40] ${passed ? "PASS" : "FAIL"} ${detail}`);
       checks.push({
         id: `live-intent-${String(intent.id).padStart(2, "0")}`,
@@ -546,6 +595,8 @@ async function runLiveMode() {
         passed,
         detail,
         latencyMs: latency,
+        toolCalls: metrics.toolCalls,
+        estimatedCostUsd: metrics.estimatedCostUsd,
       });
     } catch (err) {
       const latency = Math.round((performance.now() - t0) * 100) / 100;
@@ -568,6 +619,27 @@ async function runLiveMode() {
 
   const passedCount = checks.filter((c) => c.passed).length;
   const failedCount = checks.length - passedCount;
+  const completedIntents = checks.filter(
+    (c) => c.category === "live_intents" && typeof c.toolCalls === "number",
+  );
+  const avgToolCalls =
+    completedIntents.length > 0
+      ? Math.round(
+          (completedIntents.reduce((sum, c) => sum + (c.toolCalls ?? 0), 0) /
+            completedIntents.length) *
+            100,
+        ) / 100
+      : 0;
+  const totalEstimatedCostUsd =
+    Math.round(
+      completedIntents.reduce((sum, c) => sum + (c.estimatedCostUsd ?? 0), 0) *
+        1_000_000,
+    ) / 1_000_000;
+  const avgCostPerIntentUsd =
+    completedIntents.length > 0
+      ? Math.round((totalEstimatedCostUsd / completedIntents.length) * 1_000_000) /
+        1_000_000
+      : 0;
 
   const report = {
     mode: "live",
@@ -581,6 +653,9 @@ async function runLiveMode() {
       passRate: `${((passedCount / checks.length) * 100).toFixed(1)}%`,
       p50ChatMs: percentile(chatLatencies, 50),
       p95ChatMs: percentile(chatLatencies, 95),
+      avgToolCalls,
+      totalEstimatedCostUsd,
+      avgCostPerIntentUsd,
     },
     checks,
   };
@@ -595,6 +670,9 @@ async function runLiveMode() {
   );
   console.log(
     `Chat latency -> p50: ${report.summary.p50ChatMs}ms | p95: ${report.summary.p95ChatMs}ms`,
+  );
+  console.log(
+    `Agent metrics -> avgToolCalls: ${avgToolCalls} | totalEstCost: $${totalEstimatedCostUsd.toFixed(5)} ($${avgCostPerIntentUsd.toFixed(5)}/intent)`,
   );
   console.log("Report written to eval-results.json\n");
 

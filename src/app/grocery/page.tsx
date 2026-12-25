@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { GenieWaiterInline } from "@/components/GenieWaiterLoader";
 import {
   ArrowLeft,
   Clock,
@@ -154,6 +155,11 @@ export default function GroceryStorePage() {
               <ArrowLeft className="h-3.5 w-3.5" />
               Restaurants
             </Link>
+            <img
+              src="/images/twiggy-genie-logo.jpg"
+              alt="Twiggy Genie"
+              className="h-9 w-9 shrink-0 rounded-xl border border-[var(--border-hairline)] bg-white object-contain p-0.5 shadow-xs"
+            />
             <div>
               <p className="font-serif text-lg font-bold leading-none text-[#1C1917]">
                 Genie Grocery
@@ -294,14 +300,7 @@ export default function GroceryStorePage() {
 
         {/* Product Grid */}
         {loading ? (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-            {Array.from({ length: 10 }).map((_, idx) => (
-              <div
-                key={idx}
-                className="h-72 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-white"
-              />
-            ))}
-          </div>
+          <GenieWaiterInline label="Genie Waiter is stocking your pantry…" />
         ) : products.length === 0 ? (
           <div className="rounded-3xl border border-[var(--border-hairline)] bg-white p-12 text-center">
             <Sparkles className="mx-auto h-8 w-8 text-[#EA580C]" />

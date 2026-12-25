@@ -8,7 +8,8 @@ import {
   getAuthenticatedUser,
   SESSION_COOKIE_NAME,
 } from "@/lib/auth";
-import { getCityCenter } from "@/lib/city-coords";
+import { estimateTravelMinutes, getCityCenter } from "@/lib/city-coords";
+import { allowedVegTypesForDiet } from "@/lib/diet";
 import {
   addToCart,
   cancelOrder,
@@ -27,7 +28,9 @@ import {
   markGeminiKeyCooldown,
 } from "@/lib/gemini";
 import {
+  compareDishesNutrition,
   detectPendingOrderContext,
+  estimateDishNutrition,
   formatCompanionContextForPrompt,
   HEALTH_SAFETY_PROMPT_RULE,
   isHealthAwareRequest,
@@ -42,7 +45,12 @@ import {
   recordUserEvent,
   upsertPreference,
 } from "@/lib/personalization";
-import { sanitizeDescription, wrapUntrustedXml } from "@/lib/policy";
+import {
+  sanitizeDescription,
+  validateDishForUser,
+  validateRestaurantOpen,
+  wrapUntrustedXml,
+} from "@/lib/policy";
 import { prisma } from "@/lib/prisma";
 import { generateStructuredRecipe } from "@/lib/recipe";
 import {
@@ -688,6 +696,230 @@ export async function POST(req: NextRequest) {
                   quantity: it.quantity,
                   lineTotalInr: paiseToInr(it.lineTotalPaise),
                 })),
+              },
+            };
+          } catch (err) {
+            return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+          }
+        },
+      }),
+
+      compare_dishes: tool({
+        description:
+          "CHAT-ONLY helper: compare two safe available dishes side-by-side in the user's city by name or dishId (price, ETA, rating, illustrative calorie & protein estimates). Use when the user asks to compare two options or asks which is healthier/better value.",
+        parameters: z.object({
+          dishQueryA: z.string().trim().min(2).max(100),
+          dishQueryB: z.string().trim().min(2).max(100),
+        }),
+        execute: async ({ dishQueryA, dishQueryB }) => {
+          const startedAt = Date.now();
+          try {
+            const allowedVeg = allowedVegTypesForDiet(activeUser.diet);
+            const findBest = async (q: string) => {
+              const rows = await prisma.dish.findMany({
+                where: {
+                  vegType: { in: allowedVeg },
+                  ...(activeUser.diet === "jain" ? { jainFriendly: true } : {}),
+                  restaurant: {
+                    city: { equals: activeUser.city, mode: "insensitive" },
+                    isOpen: true,
+                  },
+                  OR: [
+                    { id: { equals: q, mode: "insensitive" } },
+                    { name: { contains: q, mode: "insensitive" } },
+                  ],
+                },
+                include: { restaurant: true },
+                orderBy: [{ rating: "desc" }],
+                take: 12,
+              });
+              const safe = rows.find(
+                (d) =>
+                  validateRestaurantOpen(d.restaurant).allowed &&
+                  validateDishForUser(d, activeUser).allowed,
+              );
+              return safe ?? null;
+            };
+
+            const [a, b] = await Promise.all([
+              findBest(dishQueryA),
+              findBest(dishQueryB),
+            ]);
+            if (!a || !b) {
+              return {
+                ok: false,
+                blocked: true,
+                error: "DISH_NOT_FOUND",
+                message: `Could not find safe open matches in ${activeUser.city} for both "${dishQueryA}" and "${dishQueryB}".`,
+                latencyMs: Date.now() - startedAt,
+              };
+            }
+
+            const etaA =
+              a.prepMinutes +
+              estimateTravelMinutes(
+                { lat: a.restaurant.lat, lng: a.restaurant.lng },
+                { lat: activeUser.lat, lng: activeUser.lng },
+              );
+            const etaB =
+              b.prepMinutes +
+              estimateTravelMinutes(
+                { lat: b.restaurant.lat, lng: b.restaurant.lng },
+                { lat: activeUser.lat, lng: activeUser.lng },
+              );
+            const cmp = compareDishesNutrition(
+              { ...a, etaMinutes: etaA },
+              { ...b, etaMinutes: etaB },
+            );
+
+            return {
+              ok: true,
+              latencyMs: Date.now() - startedAt,
+              comparison: {
+                dishA: {
+                  dishId: a.id,
+                  name: sanitizeDescription(a.name),
+                  restaurantName: sanitizeDescription(a.restaurant.name),
+                  price: a.price,
+                  etaMinutes: etaA,
+                  rating: a.rating,
+                  vegType: a.vegType,
+                  estimate: cmp.dishA.estimate,
+                },
+                dishB: {
+                  dishId: b.id,
+                  name: sanitizeDescription(b.name),
+                  restaurantName: sanitizeDescription(b.restaurant.name),
+                  price: b.price,
+                  etaMinutes: etaB,
+                  rating: b.rating,
+                  vegType: b.vegType,
+                  estimate: cmp.dishB.estimate,
+                },
+                summary: cmp.summary,
+              },
+            };
+          } catch (err) {
+            return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+          }
+        },
+      }),
+
+      plan_day_meals: tool({
+        description:
+          "CHAT-ONLY helper: build a 1-day illustrative meal plan (Breakfast/Pre-workout, Lunch, Evening Snack, Light Dinner) strictly from real safe open catalogue dishes in the user's city within their total daily budget. Never claim scheduled delivery is supported.",
+        parameters: z.object({
+          dailyBudgetInr: z.number().int().min(200).max(5000).optional(),
+          goal: z
+            .enum(["high_protein", "calorie_deficit", "balanced"])
+            .optional(),
+          scheduleNote: z.string().max(160).optional(),
+        }),
+        execute: async (args) => {
+          const startedAt = Date.now();
+          try {
+            const budget = args.dailyBudgetInr ?? Math.max(activeUser.budget, 600);
+            const allowedVeg = allowedVegTypesForDiet(activeUser.diet);
+            const candidates = await prisma.dish.findMany({
+              where: {
+                vegType: { in: allowedVeg },
+                ...(activeUser.diet === "jain" ? { jainFriendly: true } : {}),
+                price: { lte: Math.round(budget * 0.45) },
+                restaurant: {
+                  city: { equals: activeUser.city, mode: "insensitive" },
+                  isOpen: true,
+                },
+              },
+              include: { restaurant: true },
+              orderBy: [{ rating: "desc" }, { price: "asc" }],
+              take: 80,
+            });
+
+            const safe = candidates.filter(
+              (d) =>
+                validateRestaurantOpen(d.restaurant).allowed &&
+                validateDishForUser(d, activeUser).allowed,
+            );
+
+            const usedIds = new Set<string>();
+            let spent = 0;
+            const pickForSlot = (
+              slot: string,
+              timeLabel: string,
+              regex: RegExp,
+              maxSlotPrice: number,
+            ) => {
+              const match =
+                safe.find(
+                  (d) =>
+                    !usedIds.has(d.id) &&
+                    d.price <= maxSlotPrice &&
+                    spent + d.price <= budget &&
+                    regex.test(d.name),
+                ) ??
+                safe.find(
+                  (d) =>
+                    !usedIds.has(d.id) &&
+                    d.price <= maxSlotPrice &&
+                    spent + d.price <= budget,
+                );
+              if (!match) return null;
+              usedIds.add(match.id);
+              spent += match.price;
+              const est = estimateDishNutrition(match);
+              return {
+                slot,
+                timeLabel,
+                dishId: match.id,
+                name: sanitizeDescription(match.name),
+                restaurantName: sanitizeDescription(match.restaurant.name),
+                price: match.price,
+                rating: match.rating,
+                kcalLabel: est.kcalLabel,
+              };
+            };
+
+            const slots = [
+              pickForSlot(
+                "Morning / Pre-Workout",
+                "7:30 AM",
+                /idli|poha|upma|dosa|oats|salad/i,
+                Math.round(budget * 0.25),
+              ),
+              pickForSlot(
+                "Lunch",
+                "1:00 PM",
+                args.goal === "high_protein"
+                  ? /paneer|chicken|dal|egg|tikka|bowl|thali/i
+                  : /thali|rice|dal|biryani|bowl|roti/i,
+                Math.round(budget * 0.35),
+              ),
+              pickForSlot(
+                "Post-Activity / Snack",
+                "5:30 PM",
+                /tikka|sprouts|chaat|roll|paneer|salad/i,
+                Math.round(budget * 0.22),
+              ),
+              pickForSlot(
+                "Light Dinner",
+                "8:30 PM",
+                /soup|khichdi|dal|salad|idli|paneer|grill/i,
+                Math.max(120, budget - spent),
+              ),
+            ].filter(Boolean);
+
+            return {
+              ok: true,
+              latencyMs: Date.now() - startedAt,
+              mealPlan: {
+                city: activeUser.city,
+                diet: activeUser.diet,
+                dailyBudgetInr: budget,
+                totalEstimatedInr: spent,
+                scheduleNote: args.scheduleNote ?? null,
+                disclaimer:
+                  "Illustrative meal plan using live open catalogue items — scheduled future delivery is not supported.",
+                slots,
               },
             };
           } catch (err) {

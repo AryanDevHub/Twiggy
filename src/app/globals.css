@@ -58,6 +58,116 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Floating Blue Genie Animations */
+@keyframes genieFloat {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-9px) rotate(1.5deg);
+  }
+}
+
+@keyframes mistPulse {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+.genie-float {
+  animation: genieFloat 3.6s ease-in-out infinite;
+  filter: drop-shadow(0 10px 22px rgba(37, 99, 235, 0.34));
+  transition: filter 0.3s ease, transform 0.25s ease;
+}
+
+.genie-float:hover {
+  filter: drop-shadow(0 14px 28px rgba(37, 99, 235, 0.48));
+}
+
+.genie-mist {
+  transform-origin: center top;
+  animation: mistPulse 2.6s ease-in-out infinite;
+}
+
+/* Genie Waiter Loader Animations (No Lamp / No Scooter) */
+@keyframes waiterBob {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(1deg);
+  }
+  50% {
+    transform: translateY(-10px) rotate(-1deg);
+  }
+}
+
+.waiter-bob {
+  animation: waiterBob 1.3s ease-in-out infinite;
+}
+
+@keyframes sparkleFade {
+  0%,
+  100% {
+    opacity: 0.2;
+    transform: scale(0.7);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.sparkle-1 {
+  animation: sparkleFade 0.9s ease-in-out infinite;
+  transform-origin: center;
+}
+.sparkle-2 {
+  animation: sparkleFade 0.9s ease-in-out 0.3s infinite;
+  transform-origin: center;
+}
+.sparkle-3 {
+  animation: sparkleFade 0.9s ease-in-out 0.6s infinite;
+  transform-origin: center;
+}
+
+@keyframes speedLine {
+  0% {
+    transform: translateX(18px);
+    opacity: 0;
+  }
+  40% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateX(-28px);
+    opacity: 0;
+  }
+}
+
+.speed-line-1 {
+  animation: speedLine 0.75s linear infinite;
+}
+.speed-line-2 {
+  animation: speedLine 0.75s linear 0.25s infinite;
+}
+.speed-line-3 {
+  animation: speedLine 0.75s linear 0.5s infinite;
+}
+
 /* Subtle warm scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type { CartState, DishItem, RestaurantSummary } from "@/types/twiggy";
+import { GenieWaiterInline } from "@/components/GenieWaiterLoader";
 
 interface MenuModalProps {
   restaurant: RestaurantSummary | null;
@@ -187,19 +188,8 @@ export function MenuModal({
             {/* Dish List */}
             <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)] px-5">
               {loading && (
-                <div className="space-y-4 py-8">
-                  {[1, 2, 3, 4].map((i) => (
-                    <div
-                      key={i}
-                      className="flex animate-pulse items-center justify-between gap-4"
-                    >
-                      <div className="flex-1 space-y-2">
-                        <div className="h-4 w-48 rounded bg-[#F3EFE9]" />
-                        <div className="h-3 w-32 rounded bg-[#F3EFE9]" />
-                      </div>
-                      <div className="h-20 w-24 rounded-xl bg-[#F3EFE9]" />
-                    </div>
-                  ))}
+                <div className="py-6">
+                  <GenieWaiterInline label="Genie Waiter is bringing the menu…" />
                 </div>
               )}
 

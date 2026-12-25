@@ -44,6 +44,7 @@ import type {
   TraceEntry,
 } from "@/types/twiggy";
 import { VoiceAuraOrb, type AuraMode } from "./VoiceAuraOrb";
+import { FormattedMessage } from "./FormattedMessage";
 
 interface GenieCoPilotProps {
   open: boolean;
@@ -131,6 +132,310 @@ interface SpeechRecognitionInstance {
 }
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
+
+function isNutritionQuery(text: string): boolean {
+  return /(nutrition|nutritional|calorie|calories|kcal|macro|macros|protein|carb|carbs|fat|pre-?workout|post-?workout|fuel|dietary value)/i.test(
+    text,
+  );
+}
+
+interface MacroChartData {
+  title: string;
+  kcalLabel?: string;
+  carbs: { w: string; label: string };
+  protein: { w: string; label: string };
+  fat: { w: string; label: string };
+}
+
+function deriveMacroChartData(
+  queryText: string,
+  dish?: DishItem,
+  recipeNutrition?: {
+    title: string;
+    kcalMin: number;
+    kcalMax: number;
+    proteinGramsMin: number;
+    proteinGramsMax: number;
+  },
+): MacroChartData {
+  if (recipeNutrition) {
+    const highProt = recipeNutrition.proteinGramsMax >= 18;
+    return {
+      title: `⚡ ${recipeNutrition.title} · Nutrition`,
+      kcalLabel: `~${recipeNutrition.kcalMin}–${recipeNutrition.kcalMax} kcal · ${recipeNutrition.proteinGramsMin}–${recipeNutrition.proteinGramsMax}g protein`,
+      carbs: { w: "58%", label: "Moderate" },
+      protein: { w: highProt ? "82%" : "50%", label: highProt ? "High" : "Moderate" },
+      fat: { w: "28%", label: "Low" },
+    };
+  }
+
+  if (dish) {
+    const est = estimateDishNutrition(dish);
+    const n = dish.name.toLowerCase();
+    const highProt =
+      Boolean(est.proteinNote) ||
+      /(paneer|chicken|egg|tikka|tandoori|dal|protein|fish|prawn)/i.test(n);
+    const highCarb = /(biryani|rice|noodle|pasta|dosa|paratha|naan|burger|pizza)/i.test(
+      n,
+    );
+    const richFat = /(butter|makhani|malai|cream|cheese|fried|korma)/i.test(n);
+
+    return {
+      title: `⚡ ${dish.name} · Nutrition`,
+      kcalLabel: `${est.kcalLabel}${est.proteinNote ? ` · ${est.proteinNote}` : ""}`,
+      carbs: {
+        w: highCarb ? "76%" : "48%",
+        label: highCarb ? "High" : "Moderate",
+      },
+      protein: {
+        w: highProt ? "84%" : "44%",
+        label: highProt ? "High" : "Moderate",
+      },
+      fat: {
+        w: richFat ? "62%" : "26%",
+        label: richFat ? "Moderate" : "Low",
+      },
+    };
+  }
+
+  const q = queryText.toLowerCase();
+  if (/(pre-?workout|before gym|running|cardio)/i.test(q)) {
+    return {
+      title: "⚡ Pre-workout: light + energy",
+      carbs: { w: "78%", label: "High" },
+      protein: { w: "42%", label: "Moderate" },
+      fat: { w: "18%", label: "Low" },
+    };
+  }
+  if (/(biryani|rice|pasta|noodle|dosa|pizza|burger)/i.test(q)) {
+    return {
+      title: "⚡ Meal Macro Balance",
+      carbs: { w: "74%", label: "High" },
+      protein: { w: "46%", label: "Moderate" },
+      fat: { w: "42%", label: "Moderate" },
+    };
+  }
+  return {
+    title: "⚡ Post-workout: recover + refuel",
+    carbs: { w: "52%", label: "Moderate" },
+    protein: { w: "86%", label: "High" },
+    fat: { w: "22%", label: "Low" },
+  };
+}
+
+/** Motion-animated horizontal macro bar chart rendered when users ask about nutrition. */
+function AnimatedMacroChart({ data }: { data: MacroChartData }) {
+  const rows = [
+    { name: "Carbs", barColor: "bg-[#EA580C]", ...data.carbs },
+    { name: "Protein", barColor: "bg-[#1C1917]", ...data.protein },
+    { name: "Fat", barColor: "bg-[#A8A29E]", ...data.fat },
+  ];
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.28 }}
+      className="rounded-2xl border border-[var(--border-hairline)] bg-[#FAF8F5] p-3.5 shadow-xs"
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-xs font-bold text-[#1C1917]">{data.title}</span>
+        {data.kcalLabel && (
+          <span className="font-mono text-[10px] font-semibold text-[#EA580C]">
+            {data.kcalLabel}
+          </span>
+        )}
+      </div>
+
+      <div className="space-y-2 text-[11px]">
+        {rows.map((row, idx) => (
+          <div
+            key={row.name}
+            className="grid grid-cols-[54px_1fr_62px] items-center gap-2"
+          >
+            <span className="font-medium text-[#57534E]">{row.name}</span>
+            <div className="h-2 overflow-hidden rounded-full bg-[#EBE5DC]">
+              <motion.div
+                initial={{ width: 0 }}
+                animate={{ width: row.w }}
+                transition={{
+                  duration: 0.7,
+                  delay: idx * 0.08,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                className={`h-full rounded-full ${row.barColor}`}
+              />
+            </div>
+            <span className="text-right font-semibold text-[#1C1917]">
+              {row.label}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <p className="mt-2 text-[9px] text-[#78716C]">
+        Illustrative nutrition estimate only
+      </p>
+    </motion.div>
+  );
+}
+
+/** Custom illustrated Floating Blue Genie SVG (emerging from ethereal mist — no lamp). */
+function FloatingGenieSvg({
+  idPrefix,
+  className,
+}: {
+  idPrefix: string;
+  className?: string;
+}) {
+  const bodyId = `${idPrefix}Body`;
+  const headId = `${idPrefix}Head`;
+  const mistId = `${idPrefix}Mist`;
+
+  return (
+    <svg
+      viewBox="0 0 120 140"
+      className={className}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <defs>
+        <linearGradient id={bodyId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#60a5fa" />
+          <stop offset="45%" stopColor="#2563eb" />
+          <stop offset="100%" stopColor="#1e3a8a" />
+        </linearGradient>
+        <linearGradient id={headId} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#93c5fd" />
+          <stop offset="100%" stopColor="#3b82f6" />
+        </linearGradient>
+        <linearGradient id={mistId} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#2563eb" />
+          <stop offset="55%" stopColor="#38bdf8" stopOpacity="0.88" />
+          <stop offset="100%" stopColor="#bae6fd" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+
+      {/* Glowing Mist / Ethereal Swirl Tail (Strictly NO Lamp) */}
+      <g className="genie-mist">
+        <path
+          d="M42 78 C36 96, 76 102, 62 120 C54 130, 44 124, 52 114 C60 104, 42 96, 56 78 Z"
+          fill={`url(#${mistId})`}
+        />
+        <path
+          d="M32 90 C24 104, 46 112, 38 126"
+          stroke="#7dd3fc"
+          strokeWidth="3"
+          strokeLinecap="round"
+          fill="none"
+          opacity="0.72"
+        />
+        <path
+          d="M82 86 C92 100, 72 110, 80 122"
+          stroke="#38bdf8"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          fill="none"
+          opacity="0.65"
+        />
+      </g>
+
+      {/* Sleek Sculpted Torso */}
+      <path
+        d="M28 50 C24 64, 36 79, 46 80 L74 80 C84 79, 96 64, 92 50 C82 43, 38 43, 28 50 Z"
+        fill={`url(#${bodyId})`}
+      />
+
+      {/* Waving & Friendly Arms */}
+      <path
+        d="M29 52 C17 59, 20 74, 38 71"
+        stroke="#60a5fa"
+        strokeWidth="9.5"
+        strokeLinecap="round"
+        fill="none"
+      />
+      <path
+        d="M91 52 C102 52, 104 40, 96 31"
+        stroke="#60a5fa"
+        strokeWidth="9.5"
+        strokeLinecap="round"
+        fill="none"
+      />
+
+      {/* Sleek Gold Cuffs & Sash Accent */}
+      <rect
+        x="26"
+        y="64"
+        width="9"
+        height="4"
+        rx="2"
+        fill="#facc15"
+        transform="rotate(-14 30 66)"
+      />
+      <rect
+        x="92"
+        y="34"
+        width="9"
+        height="4"
+        rx="2"
+        fill="#facc15"
+        transform="rotate(22 96 36)"
+      />
+      <path
+        d="M44 76 Q60 82 76 76"
+        stroke="#facc15"
+        strokeWidth="4"
+        strokeLinecap="round"
+        fill="none"
+      />
+
+      {/* Head */}
+      <circle cx="60" cy="34" r="18" fill={`url(#${headId})`} />
+
+      {/* Floating Topknot */}
+      <path
+        d="M56 17 C53 6, 70 2, 74 13 C69 15, 65 16, 62 19 Z"
+        fill="#1e3a8a"
+      />
+      <ellipse cx="60" cy="17" rx="5.5" ry="2.5" fill="#facc15" />
+
+      {/* Friendly Eyes */}
+      <ellipse cx="53" cy="33" rx="2.7" ry="3.4" fill="#0f172a" />
+      <ellipse cx="67" cy="33" rx="2.7" ry="3.4" fill="#0f172a" />
+      <circle cx="54" cy="31.5" r="1" fill="#ffffff" />
+      <circle cx="68" cy="31.5" r="1" fill="#ffffff" />
+
+      {/* Brows */}
+      <path
+        d="M48 27 Q53 24 57 27"
+        stroke="#0f172a"
+        strokeWidth="2"
+        strokeLinecap="round"
+        fill="none"
+      />
+      <path
+        d="M63 27 Q67 24 72 27"
+        stroke="#0f172a"
+        strokeWidth="2"
+        strokeLinecap="round"
+        fill="none"
+      />
+
+      {/* Warm Smile */}
+      <path
+        d="M52 40 Q60 47 68 40"
+        stroke="#0f172a"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        fill="none"
+      />
+      <path d="M55 41 Q60 45 65 41" fill="#ffffff" />
+
+      {/* Subtle Cheeks */}
+      <circle cx="47.5" cy="38.5" r="2.2" fill="#dbeafe" opacity="0.7" />
+      <circle cx="72.5" cy="38.5" r="2.2" fill="#dbeafe" opacity="0.7" />
+    </svg>
+  );
+}
 
 export function GenieCoPilot({
   open,
@@ -588,18 +893,24 @@ export function GenieCoPilot({
             exit={{ opacity: 0, y: 14, scale: 0.96 }}
             transition={{ type: "spring", stiffness: 380, damping: 32 }}
             aria-label="Twiggy AI Food Concierge"
-            className="fixed bottom-[94px] right-4 z-50 flex max-h-[620px] w-[calc(100vw-2rem)] max-w-[400px] flex-col overflow-hidden rounded-3xl border border-[var(--border-hairline)] bg-[#FFFDF9] shadow-[0_24px_60px_-16px_rgba(28,25,23,0.22)] sm:right-6"
+            className="fixed inset-x-2 bottom-[84px] z-50 flex max-h-[82dvh] flex-col overflow-hidden rounded-3xl border border-[var(--border-hairline)] bg-[#FFFDF9] shadow-[0_24px_60px_-16px_rgba(28,25,23,0.22)] sm:inset-x-auto sm:bottom-[94px] sm:right-6 sm:max-h-[640px] sm:w-[420px]"
           >
             {/* Header — Warm Paper + Orange Sparkle Icon */}
             <header className="border-b border-[var(--border-hairline)] bg-[#FAF8F5] px-4 pt-3.5 pb-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#F97316] to-[#EA580C] text-white shadow-sm">
-                    <Sparkles className="h-5 w-5" />
-                  </span>
+                  <div
+                    aria-label="Twiggy Genie"
+                    className="genie-float flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#EFF6FF] to-[#DBEAFE] p-0.5 ring-1 ring-[#3B82F6]/20 shadow-sm"
+                  >
+                    <FloatingGenieSvg
+                      idPrefix="headerGenie"
+                      className="h-10 w-9 overflow-visible"
+                    />
+                  </div>
                   <div className="leading-tight">
                     <h2 className="text-[15px] font-bold tracking-tight text-[#1C1917]">
-                      Twiggy AI
+                      Twiggy Genie
                     </h2>
                     <p className="text-[11px] text-[#78716C]">
                       Ask for anything. Delivered in minutes.
@@ -750,69 +1061,16 @@ export function GenieCoPilot({
               /* CHAT / DISCOVERY SCREEN */
               <>
                 <div className="flex-1 space-y-3.5 overflow-y-auto bg-[#FFFDF9] p-4">
-                  {/* Contextual Quick Card based on active Pillar */}
+                  {/* Clean Welcome Card on empty chat (no macro bar clutter at start) */}
                   {messages.length === 0 && pillar === "fuel" && (
-                    <div className="space-y-3">
-                      <div className="rounded-2xl border border-[var(--border-hairline)] bg-[#FAF8F5] p-3.5">
-                        <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-[#1C1917]">
-                          <Zap className="h-3.5 w-3.5 text-[#EA580C]" />
-                          <span>{macroProfile.title}</span>
-                        </div>
-                        <div className="space-y-2 text-[11px]">
-                          <div className="grid grid-cols-[54px_1fr_58px] items-center gap-2">
-                            <span className="text-[#57534E]">Carbs</span>
-                            <div className="h-2 overflow-hidden rounded-full bg-[#EBE5DC]">
-                              <div
-                                className="h-full rounded-full bg-[#EA580C]"
-                                style={{ width: macroProfile.carbs.w }}
-                              />
-                            </div>
-                            <span className="text-right font-semibold text-[#1C1917]">
-                              {macroProfile.carbs.label}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-[54px_1fr_58px] items-center gap-2">
-                            <span className="text-[#57534E]">Protein</span>
-                            <div className="h-2 overflow-hidden rounded-full bg-[#EBE5DC]">
-                              <div
-                                className="h-full rounded-full bg-[#1C1917]"
-                                style={{ width: macroProfile.protein.w }}
-                              />
-                            </div>
-                            <span className="text-right font-semibold text-[#1C1917]">
-                              {macroProfile.protein.label}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-[54px_1fr_58px] items-center gap-2">
-                            <span className="text-[#57534E]">Fat</span>
-                            <div className="h-2 overflow-hidden rounded-full bg-[#EBE5DC]">
-                              <div
-                                className="h-full rounded-full bg-[#D6D3D1]"
-                                style={{ width: macroProfile.fat.w }}
-                              />
-                            </div>
-                            <span className="text-right font-semibold text-[#1C1917]">
-                              {macroProfile.fat.label}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5">
-                        {FUEL_SUB_CHIPS.map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => {
-                              setFuelMode(c.id);
-                              sendPrompt(c.prompt);
-                            }}
-                            className="rounded-full border border-[var(--border-hairline)] bg-white px-3 py-1.5 text-[11px] font-medium text-[#1C1917] transition hover:border-[#EA580C] hover:bg-[#FFF7ED]"
-                          >
-                            {c.label}
-                          </button>
-                        ))}
-                      </div>
+                    <div className="space-y-2.5 rounded-2xl border border-[var(--border-hairline)] bg-[#FAF8F5] p-3.5">
+                      <p className="text-xs font-bold text-[#1C1917]">
+                        ✨ Hey! I&apos;m your Twiggy Genie
+                      </p>
+                      <p className="text-[11px] leading-relaxed text-[#57534E]">
+                        Ask me for restaurant dishes 🍽️, nutrition &amp; macro
+                        breakdowns ⚡, step-by-step recipes 👨‍🍳, or groceries 🧺.
+                      </p>
                     </div>
                   )}
 
@@ -878,7 +1136,76 @@ export function GenieCoPilot({
                   )}
 
                   {/* Chat Messages */}
-                  {messages.map((msg) => (
+                  {messages.map((msg, msgIdx) => {
+                    const prevUserMsg =
+                      msg.role !== "user"
+                        ? [...messages.slice(0, msgIdx)]
+                            .reverse()
+                            .find((m) => m.role === "user")?.content ?? ""
+                        : "";
+                    const wantsNutritionChart =
+                      msg.role !== "user" &&
+                      (isNutritionQuery(prevUserMsg) ||
+                        isNutritionQuery(msg.content ?? ""));
+
+                    // Extract first dish or recipe nutrition from tool invocations if present
+                    let chartDish: DishItem | undefined;
+                    let chartRecipe:
+                      | {
+                          title: string;
+                          kcalMin: number;
+                          kcalMax: number;
+                          proteinGramsMin: number;
+                          proteinGramsMax: number;
+                        }
+                      | undefined;
+
+                    if (wantsNutritionChart && msg.toolInvocations) {
+                      for (const inv of msg.toolInvocations) {
+                        if (inv.state !== "result") continue;
+                        const r = (inv.result ?? {}) as Record<string, unknown>;
+                        if (
+                          inv.toolName === "get_menu" &&
+                          Array.isArray(r.dishes) &&
+                          r.dishes.length > 0 &&
+                          !chartDish
+                        ) {
+                          const ranked = rankDishesForContext(
+                            r.dishes as DishItem[],
+                            {
+                              budget: cart?.budget?.userBudget,
+                              context: companionContext,
+                              tastePreferences: tastePrefs,
+                              personalizationEnabled: personalizationOn,
+                            },
+                          );
+                          chartDish = ranked[0]?.dish;
+                        }
+                        if (
+                          inv.toolName === "generate_recipe" &&
+                          r.recipe &&
+                          typeof r.recipe === "object"
+                        ) {
+                          const rec = r.recipe as {
+                            title: string;
+                            estimatedNutritionPerServing?: {
+                              kcalMin: number;
+                              kcalMax: number;
+                              proteinGramsMin: number;
+                              proteinGramsMax: number;
+                            } | null;
+                          };
+                          if (rec.estimatedNutritionPerServing) {
+                            chartRecipe = {
+                              title: rec.title,
+                              ...rec.estimatedNutritionPerServing,
+                            };
+                          }
+                        }
+                      }
+                    }
+
+                    return (
                     <div
                       key={msg.id}
                       className={`space-y-2 ${msg.role === "user" ? "flex flex-col items-end" : ""}`}
@@ -893,15 +1220,29 @@ export function GenieCoPilot({
                             </span>
                           )}
                           <div
-                            className={`max-w-[88%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap ${
+                            className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
                               msg.role === "user"
-                                ? "bg-[#F97316] font-medium text-white shadow-xs"
+                                ? "bg-[#F97316] font-medium text-white shadow-xs whitespace-pre-wrap"
                                 : "border border-[var(--border-hairline)] bg-[#FAF8F5] text-[#1C1917]"
                             }`}
                           >
-                            {msg.content}
+                            {msg.role === "user" ? (
+                              msg.content
+                            ) : (
+                              <FormattedMessage content={msg.content} />
+                            )}
                           </div>
                         </div>
+                      )}
+
+                      {wantsNutritionChart && msg.content && (
+                        <AnimatedMacroChart
+                          data={deriveMacroChartData(
+                            `${prevUserMsg} ${msg.content}`,
+                            chartDish,
+                            chartRecipe,
+                          )}
+                        />
                       )}
 
                       {/* Tool Traces + Rich Dish Cards */}
@@ -1052,6 +1393,13 @@ export function GenieCoPilot({
                                   difficulty: string;
                                   steps: string[];
                                   youtubeSearchUrl: string;
+                                  youtubeVerifiedVideos?: Array<{
+                                    videoId: string;
+                                    title: string;
+                                    channelTitle: string;
+                                    thumbnailUrl?: string;
+                                    url: string;
+                                  }>;
                                   safetyNote?: string;
                                   estimatedNutritionPerServing?: {
                                     kcalMin: number;
@@ -1222,6 +1570,186 @@ export function GenieCoPilot({
                                         <li key={idx}>{step}</li>
                                       ))}
                                     </ol>
+
+                                    {rec.youtubeVerifiedVideos && rec.youtubeVerifiedVideos.length > 0 && (
+                                      <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-2">
+                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-[#78716C]">
+                                          Verified Cooking Tutorials
+                                        </p>
+                                        {rec.youtubeVerifiedVideos.map((vid) => (
+                                          <a
+                                            key={vid.videoId}
+                                            href={vid.url}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="flex items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-white p-1.5 hover:border-[#EA580C]"
+                                          >
+                                            {vid.thumbnailUrl && (
+                                              <img
+                                                src={vid.thumbnailUrl}
+                                                alt={vid.title}
+                                                className="h-10 w-16 shrink-0 rounded-lg object-cover"
+                                              />
+                                            )}
+                                            <div className="min-w-0 flex-1">
+                                              <p className="line-clamp-1 text-[10px] font-semibold text-[#1C1917]">
+                                                {vid.title}
+                                              </p>
+                                              <p className="text-[9px] text-[#78716C]">
+                                                {vid.channelTitle}
+                                              </p>
+                                            </div>
+                                            <ExternalLink className="h-3 w-3 shrink-0 text-[#B91C1C]" />
+                                          </a>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+
+                            {/* Side-by-Side Dish Comparison Card */}
+                            {inv.toolName === "compare_dishes" &&
+                              Boolean(res.comparison) && (() => {
+                                const cmp = res.comparison as {
+                                  dishA: {
+                                    dishId: string;
+                                    name: string;
+                                    restaurantName: string;
+                                    price: number;
+                                    etaMinutes: number;
+                                    rating: number;
+                                    estimate: {
+                                      kcalMin: number;
+                                      kcalMax: number;
+                                      proteinGramsMin: number;
+                                      proteinGramsMax: number;
+                                    };
+                                  };
+                                  dishB: {
+                                    dishId: string;
+                                    name: string;
+                                    restaurantName: string;
+                                    price: number;
+                                    etaMinutes: number;
+                                    rating: number;
+                                    estimate: {
+                                      kcalMin: number;
+                                      kcalMax: number;
+                                      proteinGramsMin: number;
+                                      proteinGramsMax: number;
+                                    };
+                                  };
+                                  summary: {
+                                    lowerEstimatedCalories: string;
+                                    higherEstimatedProtein: string;
+                                    lowerPrice: string;
+                                    disclaimer: string;
+                                  };
+                                };
+                                return (
+                                  <div className="space-y-2 rounded-2xl border border-[#EA580C]/20 bg-[#FFFBF7] p-3 text-[11px]">
+                                    <p className="font-bold text-[#1C1917]">
+                                      Side-by-Side Dish Comparison
+                                    </p>
+                                    <div className="grid grid-cols-2 gap-2">
+                                      {[cmp.dishA, cmp.dishB].map((d) => (
+                                        <div
+                                          key={d.dishId}
+                                          className="flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] bg-white p-2.5"
+                                        >
+                                          <div>
+                                            <p className="line-clamp-2 font-bold text-[#1C1917]">
+                                              {d.name}
+                                            </p>
+                                            <p className="truncate text-[9px] text-[#78716C]">
+                                              {d.restaurantName}
+                                            </p>
+                                            <p className="mt-1 font-mono text-xs font-bold text-[#EA580C]">
+                                              ₹{d.price} · {d.etaMinutes}m · ★{d.rating.toFixed(1)}
+                                            </p>
+                                            <p className="mt-0.5 text-[10px] text-[#57534E]">
+                                              ~{d.estimate.kcalMin}–{d.estimate.kcalMax} kcal · {d.estimate.proteinGramsMin}–{d.estimate.proteinGramsMax}g protein
+                                            </p>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            disabled={busyDishId === d.dishId}
+                                            onClick={() => void onAddToCart(d.dishId)}
+                                            className="mt-2 w-full rounded-lg border border-[#EA580C] py-1 text-[10px] font-bold text-[#EA580C] hover:bg-[#EA580C] hover:text-white"
+                                          >
+                                            + ADD
+                                          </button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                    <p className="text-[10px] text-[#57534E]">
+                                      Lower kcal: <strong>{cmp.summary.lowerEstimatedCalories}</strong> · Higher protein: <strong>{cmp.summary.higherEstimatedProtein}</strong> · Better price: <strong>{cmp.summary.lowerPrice}</strong>
+                                    </p>
+                                    <p className="text-[9px] text-[#78716C]">
+                                      {cmp.summary.disclaimer}
+                                    </p>
+                                  </div>
+                                );
+                              })()}
+
+                            {/* 1-Day Smart Fuel & Budget Meal Plan Card */}
+                            {inv.toolName === "plan_day_meals" &&
+                              Boolean(res.mealPlan) && (() => {
+                                const mp = res.mealPlan as {
+                                  city: string;
+                                  dailyBudgetInr: number;
+                                  totalEstimatedInr: number;
+                                  disclaimer: string;
+                                  slots: Array<{
+                                    slot: string;
+                                    timeLabel: string;
+                                    dishId: string;
+                                    name: string;
+                                    restaurantName: string;
+                                    price: number;
+                                    kcalLabel: string;
+                                  }>;
+                                };
+                                return (
+                                  <div className="space-y-2 rounded-2xl border border-[#15803D]/25 bg-[#F0FDF4]/60 p-3 text-[11px]">
+                                    <div className="flex items-center justify-between">
+                                      <p className="font-bold text-[#1C1917]">
+                                        1-Day Smart Fuel Plan ({mp.city})
+                                      </p>
+                                      <span className="rounded-full bg-[#15803D]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#15803D]">
+                                        ₹{mp.totalEstimatedInr} / ₹{mp.dailyBudgetInr}
+                                      </span>
+                                    </div>
+                                    <div className="space-y-1.5">
+                                      {mp.slots.map((s) => (
+                                        <div
+                                          key={`${s.slot}-${s.dishId}`}
+                                          className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-white px-2.5 py-1.5"
+                                        >
+                                          <div className="min-w-0">
+                                            <p className="text-[9px] font-bold uppercase tracking-wide text-[#EA580C]">
+                                              {s.timeLabel} · {s.slot}
+                                            </p>
+                                            <p className="truncate font-semibold text-[#1C1917]">
+                                              {s.name}
+                                            </p>
+                                            <p className="truncate text-[9px] text-[#78716C]">
+                                              {s.restaurantName} · ₹{s.price} · {s.kcalLabel}
+                                            </p>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            disabled={busyDishId === s.dishId}
+                                            onClick={() => void onAddToCart(s.dishId)}
+                                            className="shrink-0 rounded-lg bg-[#EA580C] px-2.5 py-1 text-[10px] font-bold text-white"
+                                          >
+                                            ADD
+                                          </button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                    <p className="text-[9px] text-[#78716C]">{mp.disclaimer}</p>
                                   </div>
                                 );
                               })()}
@@ -1229,7 +1757,8 @@ export function GenieCoPilot({
                         );
                       })}
                     </div>
-                  ))}
+                    );
+                  })}
 
                   {/* Phase 1: Inline Recognized Food Card */}
                   {visionBusy && (
@@ -1449,32 +1978,65 @@ export function GenieCoPilot({
         )}
       </AnimatePresence>
 
-      {/* Warm Saffron / Orange Floating Trigger Button */}
-      <div className="fixed bottom-6 right-6 z-50">
+      {/* Floating Blue Genie Trigger (No Lamp) / Close Button */}
+      <div className="fixed bottom-5 right-5 z-50 sm:bottom-6 sm:right-6">
         {isLoading && (
           <motion.span
             aria-hidden="true"
             animate={{ scale: 1.45, opacity: 0 }}
             initial={{ scale: 1, opacity: 0.55 }}
             transition={{ duration: 1.2, repeat: Infinity, ease: "easeOut" }}
-            className="pointer-events-none absolute inset-0 rounded-2xl border-2 border-[#EA580C]"
+            className="pointer-events-none absolute inset-2 rounded-full border-2 border-[#2563EB]"
           />
         )}
-        <motion.button
-          type="button"
-          whileHover={{ scale: 1.06 }}
-          whileTap={{ scale: 0.94 }}
-          animate={pulseHappy ? { scale: [1, 1.18, 0.96, 1] } : { scale: 1 }}
-          onClick={() => onOpenChange(!open)}
-          aria-label={open ? "Close Twiggy AI" : "Open Twiggy AI"}
-          className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[#F97316] to-[#EA580C] text-white shadow-[0_12px_30px_-6px_rgba(234,88,12,0.55)] ring-2 ring-white/80"
-        >
-          {open ? (
-            <X className="h-6 w-6" strokeWidth={2} />
-          ) : (
-            <Sparkles className="h-6 w-6" strokeWidth={2} />
-          )}
-        </motion.button>
+
+        {open ? (
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.06 }}
+            whileTap={{ scale: 0.94 }}
+            onClick={() => onOpenChange(false)}
+            aria-label="Close Twiggy AI"
+            className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-[#EA580C]/30 bg-white shadow-[0_12px_30px_-6px_rgba(234,88,12,0.45)] ring-2 ring-white"
+          >
+            <X className="h-6 w-6 text-[#EA580C]" strokeWidth={2.25} />
+          </motion.button>
+        ) : (
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.08, y: -4 }}
+            whileTap={{ scale: 0.94 }}
+            animate={pulseHappy ? { scale: [1, 1.18, 0.96, 1] } : { scale: 1 }}
+            onClick={() => onOpenChange(true)}
+            aria-label="Open Twiggy AI"
+            className="genie-float relative flex h-24 w-20 items-center justify-center focus:outline-none"
+          >
+            {/* Floating Ambient Ring */}
+            <span
+              aria-hidden="true"
+              className="absolute bottom-2 h-3 w-12 rounded-full bg-[#3B82F6]/35 blur-md"
+            />
+            {/* Sparkles */}
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2 top-1 animate-ping text-xs text-[#38BDF8]"
+            >
+              ✦
+            </span>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute right-1 top-5 animate-pulse text-[10px] text-[#93C5FD]"
+            >
+              ✧
+            </span>
+
+            {/* Custom Illustrated Floating Blue Genie SVG (Emerging from Ethereal Mist — NO LAMP) */}
+            <FloatingGenieSvg
+              idPrefix="fabGenie"
+              className="h-24 w-20 overflow-visible"
+            />
+          </motion.button>
+        )}
       </div>
     </>
   );

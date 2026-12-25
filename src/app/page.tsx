@@ -1,15 +1,24 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   CheckCircle2,
+  Flame,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
 } from "lucide-react";
 import { CartDrawer } from "@/components/CartDrawer";
 import { GenieCoPilot } from "@/components/GenieCoPilot";
+import {
+  GenieWaiterInline,
+  GenieWaiterSplash,
+} from "@/components/GenieWaiterLoader";
 import { MarketplaceNavbar } from "@/components/MarketplaceNavbar";
 import { MenuModal } from "@/components/MenuModal";
 import { RestaurantCard } from "@/components/RestaurantCard";
@@ -44,11 +53,55 @@ const QUICK_FILTERS: Array<{ id: QuickFilterId; label: string }> = [
   { id: "open", label: "Open Now" },
 ];
 
+const MIND_CATEGORIES: Array<{ label: string; query: string; img: string }> = [
+  {
+    label: "Biryani",
+    query: "Biryani",
+    img: "https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?auto=format&fit=crop&w=260&q=80",
+  },
+  {
+    label: "South Indian",
+    query: "South Indian",
+    img: "https://images.unsplash.com/photo-1668236543090-82eba5ee5976?auto=format&fit=crop&w=260&q=80",
+  },
+  {
+    label: "North Indian",
+    query: "North Indian",
+    img: "https://images.unsplash.com/photo-1631452180519-c014fe946bc7?auto=format&fit=crop&w=260&q=80",
+  },
+  {
+    label: "Chinese",
+    query: "Chinese",
+    img: "https://images.unsplash.com/photo-1585032226651-759b368d7246?auto=format&fit=crop&w=260&q=80",
+  },
+  {
+    label: "Street Food",
+    query: "Street Food",
+    img: "https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=260&q=80",
+  },
+  {
+    label: "Healthy",
+    query: "Healthy",
+    img: "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=260&q=80",
+  },
+  {
+    label: "Seafood",
+    query: "Seafood",
+    img: "https://images.unsplash.com/photo-1559737558-2f5a35f4523b?auto=format&fit=crop&w=260&q=80",
+  },
+  {
+    label: "Desserts",
+    query: "Desserts",
+    img: "https://images.unsplash.com/photo-1551024601-bec78aea704b?auto=format&fit=crop&w=260&q=80",
+  },
+];
+
 export default function HomePage() {
   const isOnline = useOnlineStatus();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
   const [loadingRestaurants, setLoadingRestaurants] = useState(true);
+  const mindScrollerRef = useRef<HTMLDivElement | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<QuickFilterId>("all");
 
@@ -61,6 +114,7 @@ export default function HomePage() {
 
   const [cartOpen, setCartOpen] = useState(false);
   const [genieOpen, setGenieOpen] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
   const [happySignal, setHappySignal] = useState(0);
   const [savingProfile, setSavingProfile] = useState(false);
   const [busyDishId, setBusyDishId] = useState<string | null>(null);
@@ -483,6 +537,13 @@ export default function HomePage() {
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen bg-[#FAF8F5] text-[#1C1917]">
         {/* Clean White Sticky Marketplace Navbar */}
+        {showSplash && (
+          <GenieWaiterSplash
+            city={profile?.city}
+            onDone={() => setShowSplash(false)}
+          />
+        )}
+
         <MarketplaceNavbar
           profile={profile}
           searchQuery={searchQuery}
@@ -505,34 +566,201 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Hero Promo Banner + Horizontal Quick Filter Chips */}
+        {/* Bento-Grid Featured Hero + Category Scroller + Quick Filter Chips */}
         <section className="border-b border-[var(--border-hairline)] bg-[#FFFFFF]">
           <div className="mx-auto max-w-[1440px] px-4 py-6 lg:px-8">
-            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#EA580C] via-[#D97706] to-[#B45309] px-6 py-7 text-[#FFFFFF] sm:px-10">
-              <div className="relative z-10 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                <div className="max-w-xl space-y-1.5">
-                  <div className="inline-flex items-center gap-1.5 rounded-full bg-[#FFFFFF]/15 px-3 py-1 text-[11px] font-semibold backdrop-blur-sm">
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Zero allergen leaks · Live from Supabase
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              {/* Primary Bento Hero Card with Food Photography & Warm Gradient Overlay */}
+              <div className="relative flex min-h-[220px] flex-col justify-between overflow-hidden rounded-3xl border border-[var(--border-hairline)] p-6 text-[#FFFFFF] shadow-sm sm:p-8 lg:col-span-2">
+                <img
+                  src="https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?auto=format&fit=crop&w=1400&q=80"
+                  alt="Artisanal Indian feast"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    background:
+                      "linear-gradient(125deg, rgba(28, 25, 23, 0.90) 0%, rgba(124, 45, 18, 0.78) 54%, rgba(234, 88, 12, 0.56) 100%)",
+                  }}
+                />
+
+                <div className="relative z-10 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
+                  <div className="max-w-xl space-y-2">
+                    <div className="inline-flex items-center gap-1.5 rounded-full bg-[#FFFFFF]/15 px-3 py-1 text-[11px] font-semibold backdrop-blur-md">
+                      <ShieldCheck className="h-3.5 w-3.5 text-[#FDBA74]" />
+                      Zero allergen leaks · Live from Supabase
+                    </div>
+                    <h1 className="font-serif text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
+                      Fresh kitchens in {profile?.city ?? "your city"}, filtered
+                      for you.
+                    </h1>
+                    <p className="text-sm text-[#FFF7ED]/90">
+                      Every dish checked against your diet, allergens, and open
+                      kitchen hours before it hits your cart.
+                    </p>
                   </div>
-                  <h1 className="font-serif text-3xl font-semibold tracking-tight sm:text-4xl">
-                    Fresh kitchens in {profile?.city ?? "your city"}, filtered
-                    for you.
-                  </h1>
-                  <p className="text-sm text-[#FFF7ED]/90">
-                    Every dish checked against your diet, allergens, and open
-                    kitchen hours before it hits your cart.
-                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => setGenieOpen(true)}
+                    className="inline-flex shrink-0 items-center gap-2 self-start rounded-full bg-[#FFFFFF] px-5 py-2.5 text-sm font-bold text-[#1C1917] shadow-md transition-transform hover:scale-[1.03] active:scale-[0.98] sm:self-end"
+                  >
+                    <Sparkles className="h-4 w-4 text-[#EA580C]" />
+                    Ask Genie AI
+                  </button>
                 </div>
+              </div>
+
+              {/* Right Quick-Action Bento Cards */}
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
+                <Link
+                  href="/grocery"
+                  className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[#FAF8F5] p-4 transition-all hover:-translate-y-0.5 hover:border-[#15803D]/40 hover:shadow-sm"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#15803D]/10 px-2 py-0.5 text-[10px] font-bold text-[#15803D]">
+                        10–15 min demo
+                      </span>
+                      <h2 className="mt-1.5 font-serif text-base font-semibold text-[#1C1917] sm:text-lg">
+                        Genie Grocery
+                      </h2>
+                      <p className="mt-0.5 text-[11px] text-[#57534E]">
+                        Fresh veggies, dairy, spices &amp; recipe ingredients.
+                      </p>
+                    </div>
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#15803D]/10 text-[#15803D] transition-transform group-hover:scale-105">
+                      <ShoppingBag className="h-4 w-4" />
+                    </span>
+                  </div>
+                  <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-[#15803D]">
+                    Shop Pantry <ArrowRight className="h-3 w-3" />
+                  </span>
+                </Link>
 
                 <button
                   type="button"
-                  onClick={() => setGenieOpen(true)}
-                  className="inline-flex shrink-0 items-center gap-2 self-start rounded-full bg-[#FFFFFF] px-5 py-2.5 text-sm font-bold text-[#1C1917] shadow-md transition-transform hover:scale-[1.02] active:scale-[0.98] sm:self-center"
+                  onClick={() => {
+                    setActiveFilter((prev) =>
+                      prev === "high_protein" ? "all" : "high_protein",
+                    );
+                  }}
+                  className={`group flex flex-col justify-between rounded-2xl border p-4 text-left transition-all hover:-translate-y-0.5 hover:shadow-sm ${
+                    activeFilter === "high_protein"
+                      ? "border-[#EA580C] bg-[#FFF7ED]"
+                      : "border-[var(--border-hairline)] bg-[#FAF8F5] hover:border-[#EA580C]/40"
+                  }`}
                 >
-                  <Sparkles className="h-4 w-4 text-[#EA580C]" />
-                  Ask Genie AI
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#EA580C]/10 px-2 py-0.5 text-[10px] font-bold text-[#EA580C]">
+                        Fuel Mode
+                      </span>
+                      <h2 className="mt-1.5 font-serif text-base font-semibold text-[#1C1917] sm:text-lg">
+                        High-Protein Picks
+                      </h2>
+                      <p className="mt-0.5 text-[11px] text-[#57534E]">
+                        Filter kitchens with protein-rich dishes right now.
+                      </p>
+                    </div>
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EA580C]/10 text-[#EA580C] transition-transform group-hover:scale-105">
+                      <Flame className="h-4 w-4" />
+                    </span>
+                  </div>
+                  <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-[#EA580C]">
+                    {activeFilter === "high_protein"
+                      ? "Active · Click to clear"
+                      : "Apply Filter"}{" "}
+                    <ArrowRight className="h-3 w-3" />
+                  </span>
                 </button>
+              </div>
+            </div>
+
+            {/* "What's on your mind?" Circular Category Scroller */}
+            <div className="mt-7">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="font-serif text-lg font-semibold tracking-tight text-[#1C1917] sm:text-xl">
+                  What&apos;s on your mind?
+                </h2>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="Scroll categories left"
+                    onClick={() =>
+                      mindScrollerRef.current?.scrollBy({
+                        left: -260,
+                        behavior: "smooth",
+                      })
+                    }
+                    className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] text-[#57534E] transition hover:border-[#EA580C]/40 hover:text-[#1C1917]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Scroll categories right"
+                    onClick={() =>
+                      mindScrollerRef.current?.scrollBy({
+                        left: 260,
+                        behavior: "smooth",
+                      })
+                    }
+                    className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] text-[#57534E] transition hover:border-[#EA580C]/40 hover:text-[#1C1917]"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div
+                ref={mindScrollerRef}
+                className="no-scrollbar flex items-start gap-4 overflow-x-auto pb-1 sm:gap-6"
+              >
+                {MIND_CATEGORIES.map((cat) => {
+                  const selected =
+                    searchQuery.trim().toLowerCase() ===
+                    cat.query.toLowerCase();
+                  return (
+                    <button
+                      key={cat.label}
+                      type="button"
+                      onClick={() =>
+                        setSearchQuery((prev) =>
+                          prev.trim().toLowerCase() === cat.query.toLowerCase()
+                            ? ""
+                            : cat.query,
+                        )
+                      }
+                      className="group flex w-20 shrink-0 flex-col items-center gap-1.5 text-center focus:outline-none sm:w-24"
+                    >
+                      <span
+                        className={`relative h-16 w-16 overflow-hidden rounded-full border-2 p-0.5 transition-transform duration-200 group-hover:scale-105 sm:h-20 sm:w-20 ${
+                          selected
+                            ? "border-[#EA580C] shadow-md"
+                            : "border-transparent group-hover:border-[#EA580C]/40"
+                        }`}
+                      >
+                        <img
+                          src={cat.img}
+                          alt={cat.label}
+                          className="h-full w-full rounded-full object-cover"
+                        />
+                      </span>
+                      <span
+                        className={`text-xs font-semibold transition-colors ${
+                          selected
+                            ? "text-[#EA580C]"
+                            : "text-[#57534E] group-hover:text-[#1C1917]"
+                        }`}
+                      >
+                        {cat.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -573,20 +801,7 @@ export default function HomePage() {
           </div>
 
           {loadingRestaurants ? (
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
-                <div
-                  key={i}
-                  className="animate-pulse overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[#FFFFFF]"
-                >
-                  <div className="aspect-[16/10] w-full bg-[#F3EFE9]" />
-                  <div className="space-y-2 p-4">
-                    <div className="h-4 w-3/4 rounded bg-[#F3EFE9]" />
-                    <div className="h-3 w-1/2 rounded bg-[#F3EFE9]" />
-                  </div>
-                </div>
-              ))}
-            </div>
+            <GenieWaiterInline label="Genie Waiter is gliding fresh kitchens in…" />
           ) : visibleRestaurants.length === 0 ? (
             <div className="rounded-2xl border border-[var(--border-hairline)] bg-[#FFFFFF] py-16 text-center">
               <p className="font-serif text-xl font-medium text-[#1C1917]">
