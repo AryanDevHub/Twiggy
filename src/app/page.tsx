@@ -53,6 +53,29 @@ const QUICK_FILTERS: Array<{ id: QuickFilterId; label: string }> = [
   { id: "open", label: "Open Now" },
 ];
 
+const HERO_SLIDES: Array<{ img: string; alt: string }> = [
+  {
+    img: "https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?auto=format&fit=crop&w=1400&q=80",
+    alt: "Fragrant saffron Dum Biryani",
+  },
+  {
+    img: "https://images.unsplash.com/photo-1668236543090-82eba5ee5976?auto=format&fit=crop&w=1400&q=80",
+    alt: "Crispy golden Masala Dosa with chutneys",
+  },
+  {
+    img: "https://images.unsplash.com/photo-1631452180519-c014fe946bc7?auto=format&fit=crop&w=1400&q=80",
+    alt: "Rich Paneer curry and warm naan feast",
+  },
+  {
+    img: "https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=1400&q=80",
+    alt: "Crispy Indian street food and samosas",
+  },
+  {
+    img: "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1400&q=80",
+    alt: "Fresh high-protein nourishment bowl",
+  },
+];
+
 const MIND_CATEGORIES: Array<{ label: string; query: string; img: string }> = [
   {
     label: "Biryani",
@@ -115,6 +138,14 @@ export default function HomePage() {
   const [cartOpen, setCartOpen] = useState(false);
   const [genieOpen, setGenieOpen] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
+  const [heroSlideIdx, setHeroSlideIdx] = useState(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setHeroSlideIdx((prev) => (prev + 1) % HERO_SLIDES.length);
+    }, 4500);
+    return () => window.clearInterval(id);
+  }, []);
   const [happySignal, setHappySignal] = useState(0);
   const [savingProfile, setSavingProfile] = useState(false);
   const [busyDishId, setBusyDishId] = useState<string | null>(null);
@@ -570,19 +601,26 @@ export default function HomePage() {
         <section className="border-b border-[var(--border-hairline)] bg-[#FFFFFF]">
           <div className="mx-auto max-w-[1440px] px-4 py-6 lg:px-8">
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              {/* Primary Bento Hero Card with Food Photography & Warm Gradient Overlay */}
+              {/* Primary Bento Hero Card with Rotating Food Photography & Warm Gradient Overlay */}
               <div className="relative flex min-h-[220px] flex-col justify-between overflow-hidden rounded-3xl border border-[var(--border-hairline)] p-6 text-[#FFFFFF] shadow-sm sm:p-8 lg:col-span-2">
-                <img
-                  src="https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?auto=format&fit=crop&w=1400&q=80"
-                  alt="Artisanal Indian feast"
-                  className="pointer-events-none absolute inset-0 h-full w-full object-cover"
-                />
+                <AnimatePresence mode="sync">
+                  <motion.img
+                    key={HERO_SLIDES[heroSlideIdx].img}
+                    src={HERO_SLIDES[heroSlideIdx].img}
+                    alt={HERO_SLIDES[heroSlideIdx].alt}
+                    initial={{ opacity: 0, scale: 1.06 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
+                    className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                  />
+                </AnimatePresence>
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0"
                   style={{
                     background:
-                      "linear-gradient(125deg, rgba(28, 25, 23, 0.90) 0%, rgba(124, 45, 18, 0.78) 54%, rgba(234, 88, 12, 0.56) 100%)",
+                      "linear-gradient(125deg, rgba(28, 25, 23, 0.88) 0%, rgba(124, 45, 18, 0.72) 54%, rgba(234, 88, 12, 0.48) 100%)",
                   }}
                 />
 
@@ -602,14 +640,35 @@ export default function HomePage() {
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setGenieOpen(true)}
-                    className="inline-flex shrink-0 items-center gap-2 self-start rounded-full bg-[#FFFFFF] px-5 py-2.5 text-sm font-bold text-[#1C1917] shadow-md transition-transform hover:scale-[1.03] active:scale-[0.98] sm:self-end"
-                  >
-                    <Sparkles className="h-4 w-4 text-[#EA580C]" />
-                    Ask Genie AI
-                  </button>
+                  <div className="flex flex-col items-start gap-3 sm:items-end">
+                    <button
+                      type="button"
+                      onClick={() => setGenieOpen(true)}
+                      className="inline-flex shrink-0 items-center gap-2 rounded-full bg-[#FFFFFF] px-5 py-2.5 text-sm font-bold text-[#1C1917] shadow-md transition-transform hover:scale-[1.03] active:scale-[0.98]"
+                    >
+                      <Sparkles className="h-4 w-4 text-[#EA580C]" />
+                      Ask Genie AI
+                    </button>
+
+                    <div
+                      aria-label="Hero dish slide selector"
+                      className="flex items-center gap-1.5"
+                    >
+                      {HERO_SLIDES.map((s, idx) => (
+                        <button
+                          key={s.img}
+                          type="button"
+                          onClick={() => setHeroSlideIdx(idx)}
+                          aria-label={`Show ${s.alt}`}
+                          className={`h-1.5 rounded-full transition-all ${
+                            idx === heroSlideIdx
+                              ? "w-5 bg-white"
+                              : "w-1.5 bg-white/45 hover:bg-white/75"
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </div>
 

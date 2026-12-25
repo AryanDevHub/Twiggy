@@ -13,6 +13,7 @@ import {
   ClipboardCopy,
   ExternalLink,
   Flame,
+  Image as ImageIcon,
   Loader2,
   MessageSquare,
   Mic,
@@ -134,7 +135,7 @@ interface SpeechRecognitionInstance {
 type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
 
 function isNutritionQuery(text: string): boolean {
-  return /(nutrition|nutritional|calorie|calories|kcal|macro|macros|protein|carb|carbs|fat|pre-?workout|post-?workout|fuel|dietary value)/i.test(
+  return /(nutrition|nutritional|macro|macros|calorie|calories|kcal|protein|carbs|carbohydrates|fats?\b)/i.test(
     text,
   );
 }
@@ -147,6 +148,67 @@ interface MacroChartData {
   fat: { w: string; label: string };
 }
 
+function kcalToMacroGrams(
+  minKcal: number,
+  maxKcal: number,
+  nameHint: string,
+): {
+  carbs: [number, number];
+  protein: [number, number];
+  fat: [number, number];
+} {
+  const n = nameHint.toLowerCase();
+  const isProtein = /(paneer|chicken|egg|tikka|tandoori|dal|protein|fish|prawn)/i.test(
+    n,
+  );
+  const isCarb = /(biryani|rice|noodle|pasta|dosa|paratha|naan|burger|pizza|idli|vada|samosa)/i.test(
+    n,
+  );
+  const isRich = /(butter|makhani|malai|cream|cheese|fried|korma|vada|samosa)/i.test(
+    n,
+  );
+
+  // Macro calorie shares (sum ~ 1.0)
+  const cShare = isCarb ? 0.54 : isProtein ? 0.34 : 0.48;
+  const pShare = isProtein ? 0.34 : 0.18;
+  const fShare = Math.max(0.16, 1 - cShare - pShare + (isRich ? 0.06 : 0));
+
+  return {
+    carbs: [
+      Math.max(4, Math.round((minKcal * cShare) / 4)),
+      Math.max(6, Math.round((maxKcal * cShare) / 4)),
+    ],
+    protein: [
+      Math.max(3, Math.round((minKcal * pShare) / 4)),
+      Math.max(5, Math.round((maxKcal * pShare) / 4)),
+    ],
+    fat: [
+      Math.max(2, Math.round((minKcal * fShare) / 9)),
+      Math.max(4, Math.round((maxKcal * fShare) / 9)),
+    ],
+  };
+}
+
+function buildChartFromGrams(
+  title: string,
+  kcalLabel: string,
+  carbs: [number, number],
+  protein: [number, number],
+  fat: [number, number],
+): MacroChartData {
+  const totalMax = Math.max(1, carbs[1] + protein[1] + fat[1]);
+  const pct = (val: number) =>
+    `${Math.min(92, Math.max(14, Math.round((val / totalMax) * 100)))}%`;
+
+  return {
+    title,
+    kcalLabel,
+    carbs: { w: pct(carbs[1]), label: `~${carbs[0]}–${carbs[1]}g` },
+    protein: { w: pct(protein[1]), label: `~${protein[0]}–${protein[1]}g` },
+    fat: { w: pct(fat[1]), label: `~${fat[0]}–${fat[1]}g` },
+  };
+}
+
 function deriveMacroChartData(
   queryText: string,
   dish?: DishItem,
@@ -157,70 +219,92 @@ function deriveMacroChartData(
     proteinGramsMin: number;
     proteinGramsMax: number;
   },
-): MacroChartData {
+  cartItems?: Array<{
+    dishName?: string;
+    name?: string;
+    quantity?: number;
+    vegType?: "veg" | "egg" | "nonveg";
+  }>,
+  visionAnalysis?: {
+    dishName: string;
+    estimatedNutrition: {
+      kcalMin: number;
+      kcalMax: number;
+      proteinGramsMin: number;
+      proteinGramsMax: number;
+      carbsGramsMin: number;
+      carbsGramsMax: number;
+      fatGramsMin: number;
+      fatGramsMax: number;
+    } | null;
+  },
+): MacroChartData | null {
+  if (visionAnalysis?.estimatedNutrition) {
+    const n = visionAnalysis.estimatedNutrition;
+    return buildChartFromGrams(
+      `⚡ ${visionAnalysis.dishName} · Nutrition`,
+      `~${n.kcalMin}–${n.kcalMax} kcal`,
+      [n.carbsGramsMin, n.carbsGramsMax],
+      [n.proteinGramsMin, n.proteinGramsMax],
+      [n.fatGramsMin, n.fatGramsMax],
+    );
+  }
+
   if (recipeNutrition) {
-    const highProt = recipeNutrition.proteinGramsMax >= 18;
-    return {
-      title: `⚡ ${recipeNutrition.title} · Nutrition`,
-      kcalLabel: `~${recipeNutrition.kcalMin}–${recipeNutrition.kcalMax} kcal · ${recipeNutrition.proteinGramsMin}–${recipeNutrition.proteinGramsMax}g protein`,
-      carbs: { w: "58%", label: "Moderate" },
-      protein: { w: highProt ? "82%" : "50%", label: highProt ? "High" : "Moderate" },
-      fat: { w: "28%", label: "Low" },
-    };
+    const g = kcalToMacroGrams(
+      recipeNutrition.kcalMin,
+      recipeNutrition.kcalMax,
+      recipeNutrition.title,
+    );
+    return buildChartFromGrams(
+      `⚡ ${recipeNutrition.title} · Nutrition`,
+      `~${recipeNutrition.kcalMin}–${recipeNutrition.kcalMax} kcal`,
+      g.carbs,
+      [recipeNutrition.proteinGramsMin, recipeNutrition.proteinGramsMax],
+      g.fat,
+    );
   }
 
   if (dish) {
     const est = estimateDishNutrition(dish);
-    const n = dish.name.toLowerCase();
-    const highProt =
-      Boolean(est.proteinNote) ||
-      /(paneer|chicken|egg|tikka|tandoori|dal|protein|fish|prawn)/i.test(n);
-    const highCarb = /(biryani|rice|noodle|pasta|dosa|paratha|naan|burger|pizza)/i.test(
-      n,
+    const g = kcalToMacroGrams(est.minKcal, est.maxKcal, dish.name);
+    return buildChartFromGrams(
+      `⚡ ${dish.name} · Nutrition`,
+      est.kcalLabel,
+      g.carbs,
+      g.protein,
+      g.fat,
     );
-    const richFat = /(butter|makhani|malai|cream|cheese|fried|korma)/i.test(n);
-
-    return {
-      title: `⚡ ${dish.name} · Nutrition`,
-      kcalLabel: `${est.kcalLabel}${est.proteinNote ? ` · ${est.proteinNote}` : ""}`,
-      carbs: {
-        w: highCarb ? "76%" : "48%",
-        label: highCarb ? "High" : "Moderate",
-      },
-      protein: {
-        w: highProt ? "84%" : "44%",
-        label: highProt ? "High" : "Moderate",
-      },
-      fat: {
-        w: richFat ? "62%" : "26%",
-        label: richFat ? "Moderate" : "Low",
-      },
-    };
   }
 
-  const q = queryText.toLowerCase();
-  if (/(pre-?workout|before gym|running|cardio)/i.test(q)) {
-    return {
-      title: "⚡ Pre-workout: light + energy",
-      carbs: { w: "78%", label: "High" },
-      protein: { w: "42%", label: "Moderate" },
-      fat: { w: "18%", label: "Low" },
-    };
+  if (cartItems && cartItems.length > 0 && /cart|medu|idli|order|meal|dish/i.test(queryText)) {
+    let minKcal = 0;
+    let maxKcal = 0;
+    const names: string[] = [];
+    for (const item of cartItems) {
+      const label = item.dishName || item.name || "Dish";
+      const qty = Math.max(1, item.quantity ?? 1);
+      names.push(label);
+      const est = estimateDishNutrition({
+        name: label,
+        vegType: item.vegType ?? "veg",
+        price: 200,
+        fitnessTags: [],
+      });
+      minKcal += est.minKcal * qty;
+      maxKcal += est.maxKcal * qty;
+    }
+    const g = kcalToMacroGrams(minKcal, maxKcal, names.join(" "));
+    return buildChartFromGrams(
+      `⚡ ${names.slice(0, 2).join(" + ")} · Nutrition`,
+      `~${minKcal}–${maxKcal} kcal`,
+      g.carbs,
+      g.protein,
+      g.fat,
+    );
   }
-  if (/(biryani|rice|pasta|noodle|dosa|pizza|burger)/i.test(q)) {
-    return {
-      title: "⚡ Meal Macro Balance",
-      carbs: { w: "74%", label: "High" },
-      protein: { w: "46%", label: "Moderate" },
-      fat: { w: "42%", label: "Moderate" },
-    };
-  }
-  return {
-    title: "⚡ Post-workout: recover + refuel",
-    carbs: { w: "52%", label: "Moderate" },
-    protein: { w: "86%", label: "High" },
-    fat: { w: "22%", label: "Low" },
-  };
+
+  return null;
 }
 
 /** Motion-animated horizontal macro bar chart rendered when users ask about nutrition. */
@@ -453,7 +537,7 @@ export function GenieCoPilot({
   const [pillar, setPillar] = useState<PillarTab>("fuel");
   const [langPref, setLangPref] = useState<LanguagePref>("auto");
 
-  const [fuelMode, setFuelMode] = useState<FuelMode | null>("post_workout");
+  const [fuelMode, setFuelMode] = useState<FuelMode | null>(null);
   const [moodMode, setMoodMode] = useState<MoodMode | null>(null);
   const [caloriesRemaining, setCaloriesRemaining] = useState<string>("500");
 
@@ -527,7 +611,22 @@ export function GenieCoPilot({
   const [groceryMatchMsg, setGroceryMatchMsg] = useState<string | null>(null);
   const [tastePrefs, setTastePrefs] = useState<TastePreferenceSignal[]>([]);
   const [personalizationOn, setPersonalizationOn] = useState(true);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    previewUrl: string;
+    fileName: string;
+  } | null>(null);
+  const [userAttachments, setUserAttachments] = useState<
+    Record<
+      number,
+      {
+        previewUrl: string;
+        visionData?: typeof visionData;
+      }
+    >
+  >({});
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const seenInvocationsRef = useRef<Set<string>>(new Set());
@@ -602,6 +701,7 @@ export function GenieCoPilot({
   ) => {
     const file = ev.target.files?.[0];
     ev.target.value = "";
+    setAttachMenuOpen(false);
     if (!file) return;
     setVisionError(null);
 
@@ -614,6 +714,9 @@ export function GenieCoPilot({
       return;
     }
 
+    const previewUrl = URL.createObjectURL(file);
+    setPendingAttachment({ previewUrl, fileName: file.name });
+    setVisionData(null);
     setVisionBusy(true);
     setViewMode("chat");
     try {
@@ -636,6 +739,12 @@ export function GenieCoPilot({
       setVisionBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (viewMode === "chat") {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages.length, isLoading, pendingAttachment, viewMode]);
 
   useEffect(() => {
     try {
@@ -867,21 +976,6 @@ export function GenieCoPilot({
     void append({ role: "user", content: text });
   };
 
-  const macroProfile =
-    fuelMode === "pre_workout"
-      ? {
-          title: "Pre-workout: light + energy",
-          carbs: { w: "78%", label: "High" },
-          protein: { w: "42%", label: "Moderate" },
-          fat: { w: "18%", label: "Low" },
-        }
-      : {
-          title: "Post-workout: recover + refuel",
-          carbs: { w: "52%", label: "Moderate" },
-          protein: { w: "86%", label: "High" },
-          fat: { w: "22%", label: "Low" },
-        };
-
   return (
     <>
       {/* Warm Cream & Saffron AI Companion Panel */}
@@ -893,10 +987,10 @@ export function GenieCoPilot({
             exit={{ opacity: 0, y: 14, scale: 0.96 }}
             transition={{ type: "spring", stiffness: 380, damping: 32 }}
             aria-label="Twiggy AI Food Concierge"
-            className="fixed inset-x-2 bottom-[84px] z-50 flex max-h-[82dvh] flex-col overflow-hidden rounded-3xl border border-[var(--border-hairline)] bg-[#FFFDF9] shadow-[0_24px_60px_-16px_rgba(28,25,23,0.22)] sm:inset-x-auto sm:bottom-[94px] sm:right-6 sm:max-h-[640px] sm:w-[420px]"
+            className="fixed inset-x-2 bottom-[96px] z-50 flex h-[min(580px,calc(100dvh-116px))] max-h-[calc(100dvh-116px)] flex-col overflow-hidden rounded-3xl border border-[var(--border-hairline)] bg-[#FFFDF9] shadow-[0_24px_60px_-16px_rgba(28,25,23,0.22)] sm:inset-x-auto sm:bottom-[104px] sm:right-6 sm:w-[410px]"
           >
-            {/* Header — Warm Paper + Orange Sparkle Icon */}
-            <header className="border-b border-[var(--border-hairline)] bg-[#FAF8F5] px-4 pt-3.5 pb-3">
+            {/* Header — Warm Paper + Floating Blue Genie */}
+            <header className="shrink-0 border-b border-[var(--border-hairline)] bg-[#FAF8F5] px-4 pt-3.5 pb-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <div
@@ -1060,7 +1154,7 @@ export function GenieCoPilot({
             ) : (
               /* CHAT / DISCOVERY SCREEN */
               <>
-                <div className="flex-1 space-y-3.5 overflow-y-auto bg-[#FFFDF9] p-4">
+                <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto bg-[#FFFDF9] p-4">
                   {/* Clean Welcome Card on empty chat (no macro bar clutter at start) */}
                   {messages.length === 0 && pillar === "fuel" && (
                     <div className="space-y-2.5 rounded-2xl border border-[var(--border-hairline)] bg-[#FAF8F5] p-3.5">
@@ -1137,19 +1231,44 @@ export function GenieCoPilot({
 
                   {/* Chat Messages */}
                   {messages.map((msg, msgIdx) => {
-                    const prevUserMsg =
+                    const userOrdinal =
+                      msg.role === "user"
+                        ? messages
+                            .slice(0, msgIdx)
+                            .filter((m) => m.role === "user").length
+                        : -1;
+                    const prevUserIdx =
                       msg.role !== "user"
                         ? [...messages.slice(0, msgIdx)]
                             .reverse()
-                            .find((m) => m.role === "user")?.content ?? ""
-                        : "";
-                    const wantsNutritionChart =
-                      msg.role !== "user" &&
-                      (isNutritionQuery(prevUserMsg) ||
-                        isNutritionQuery(msg.content ?? ""));
+                            .findIndex((m) => m.role === "user")
+                        : -1;
+                    const prevUserMsgObj =
+                      prevUserIdx >= 0
+                        ? messages[msgIdx - 1 - prevUserIdx]
+                        : undefined;
+                    const prevUserMsg = prevUserMsgObj?.content ?? "";
+                    const prevUserOrdinal =
+                      prevUserIdx >= 0
+                        ? messages
+                            .slice(0, msgIdx - 1 - prevUserIdx)
+                            .filter((m) => m.role === "user").length
+                        : -1;
+                    const turnAttachment =
+                      prevUserOrdinal >= 0
+                        ? userAttachments[prevUserOrdinal]
+                        : undefined;
+                    const myAttachment =
+                      userOrdinal >= 0 ? userAttachments[userOrdinal] : undefined;
 
-                    // Extract first dish or recipe nutrition from tool invocations if present
+                    const wantsNutritionChart =
+                      msg.role !== "user" && isNutritionQuery(prevUserMsg);
+
+                    // Extract dish, recipe, or cart nutrition from tool invocations if present
                     let chartDish: DishItem | undefined;
+                    let chartCartItems:
+                      | Array<{ dishName?: string; name?: string; quantity?: number }>
+                      | undefined;
                     let chartRecipe:
                       | {
                           title: string;
@@ -1164,6 +1283,17 @@ export function GenieCoPilot({
                       for (const inv of msg.toolInvocations) {
                         if (inv.state !== "result") continue;
                         const r = (inv.result ?? {}) as Record<string, unknown>;
+                        if (
+                          inv.toolName === "view_cart" &&
+                          Array.isArray(r.items) &&
+                          r.items.length > 0
+                        ) {
+                          chartCartItems = r.items as Array<{
+                            dishName?: string;
+                            name?: string;
+                            quantity?: number;
+                          }>;
+                        }
                         if (
                           inv.toolName === "get_menu" &&
                           Array.isArray(r.dishes) &&
@@ -1205,12 +1335,22 @@ export function GenieCoPilot({
                       }
                     }
 
+                    const macroData = wantsNutritionChart
+                      ? deriveMacroChartData(
+                          `${prevUserMsg} ${msg.content ?? ""}`,
+                          chartDish,
+                          chartRecipe,
+                          chartCartItems ?? cart?.items,
+                          turnAttachment?.visionData?.analysis ?? visionData?.analysis,
+                        )
+                      : null;
+
                     return (
                     <div
                       key={msg.id}
                       className={`space-y-2 ${msg.role === "user" ? "flex flex-col items-end" : ""}`}
                     >
-                      {msg.content && (
+                      {(msg.content || myAttachment) && (
                         <div
                           className={`flex items-start gap-2 ${msg.role === "user" ? "justify-end" : ""}`}
                         >
@@ -1226,6 +1366,20 @@ export function GenieCoPilot({
                                 : "border border-[var(--border-hairline)] bg-[#FAF8F5] text-[#1C1917]"
                             }`}
                           >
+                            {myAttachment && (
+                              <div className="mb-2 flex items-center gap-2">
+                                <img
+                                  src={myAttachment.previewUrl}
+                                  alt="Uploaded food"
+                                  className="h-16 w-16 rounded-xl border border-white/30 object-cover shadow-sm"
+                                />
+                                {myAttachment.visionData?.analysis?.dishName && (
+                                  <span className="rounded-lg bg-white/15 px-2 py-1 text-[10px] font-semibold text-white">
+                                    📷 {myAttachment.visionData.analysis.dishName}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             {msg.role === "user" ? (
                               msg.content
                             ) : (
@@ -1235,14 +1389,86 @@ export function GenieCoPilot({
                         </div>
                       )}
 
-                      {wantsNutritionChart && msg.content && (
-                        <AnimatedMacroChart
-                          data={deriveMacroChartData(
-                            `${prevUserMsg} ${msg.content}`,
-                            chartDish,
-                            chartRecipe,
+                      {macroData && msg.content && (
+                        <AnimatedMacroChart data={macroData} />
+                      )}
+
+                      {/* Inline Recognized Food Card for this turn (chronological, never stuck at bottom) */}
+                      {msg.role !== "user" && turnAttachment?.visionData && (
+                        <div className="space-y-2 rounded-2xl border border-[#EA580C]/25 bg-white p-3 text-[11px] shadow-xs">
+                          <div className="flex items-center gap-1.5">
+                            <Camera className="h-3.5 w-3.5 text-[#EA580C]" />
+                            <p className="font-bold text-[#1C1917]">
+                              {turnAttachment.visionData.analysis.dishName}
+                            </p>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                                turnAttachment.visionData.analysis.confidence === "high"
+                                  ? "bg-[#15803D]/10 text-[#15803D]"
+                                  : turnAttachment.visionData.analysis.confidence === "medium"
+                                    ? "bg-[#D97706]/10 text-[#92400E]"
+                                    : "bg-[#B91C1C]/10 text-[#B91C1C]"
+                              }`}
+                            >
+                              {turnAttachment.visionData.analysis.confidence} conf.
+                            </span>
+                          </div>
+                          {(turnAttachment.visionData.catalogMatch.matchedDishes.length > 0 ||
+                            turnAttachment.visionData.catalogMatch.similarDishes.length > 0) && (
+                            <div className="space-y-1">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-[#78716C]">
+                                {turnAttachment.visionData.catalogMatch.exactMatchFound
+                                  ? "Exact catalogue matches"
+                                  : "Similar options nearby"}
+                              </p>
+                              {(turnAttachment.visionData.catalogMatch.matchedDishes.length > 0
+                                ? turnAttachment.visionData.catalogMatch.matchedDishes
+                                : turnAttachment.visionData.catalogMatch.similarDishes
+                              )
+                                .slice(0, 3)
+                                .map((d) => (
+                                  <div
+                                    key={d.dishId}
+                                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] px-2.5 py-1.5"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="truncate font-semibold text-[#1C1917]">
+                                        {d.name}
+                                      </p>
+                                      <p className="truncate text-[10px] text-[#78716C]">
+                                        {d.restaurantName} · ₹{d.price} · {d.etaMinutes} min
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={!d.safeForUser || busyDishId === d.dishId}
+                                      onClick={() => void onAddToCart(d.dishId)}
+                                      className="shrink-0 rounded-lg bg-[#EA580C] px-2 py-1 text-[10px] font-bold text-white disabled:bg-[#E7E5E4] disabled:text-[#78716C]"
+                                    >
+                                      {d.safeForUser ? "ADD" : "Blocked"}
+                                    </button>
+                                  </div>
+                                ))}
+                            </div>
                           )}
-                        />
+                          {turnAttachment.visionData.analysis.isFood && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void append({
+                                  role: "user",
+                                  content: `Generate a recipe and ingredient checklist for ${turnAttachment.visionData?.analysis.dishName}`,
+                                });
+                              }}
+                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#EA580C]/30 bg-[#FFF7ED] px-3 py-1.5 text-[11px] font-semibold text-[#EA580C] hover:bg-[#FFEDD5]"
+                            >
+                              <ChefHat className="h-3.5 w-3.5" />
+                              {turnAttachment.visionData.catalogMatch.exactMatchFound
+                                ? "Show home recipe instead"
+                                : "Make recipe & checklist"}
+                            </button>
+                          )}
+                        </div>
                       )}
 
                       {/* Tool Traces + Rich Dish Cards */}
@@ -1760,11 +1986,16 @@ export function GenieCoPilot({
                     );
                   })}
 
-                  {/* Phase 1: Inline Recognized Food Card */}
-                  {visionBusy && (
-                    <div className="flex items-center gap-2 rounded-2xl border border-[#EA580C]/20 bg-[#FFF7ED] px-3 py-2 text-xs text-[#9A3412]">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#EA580C]" />
-                      Identifying photo and matching live menu…
+                  {isLoading && (
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#EA580C] text-white">
+                        <Sparkles className="h-3 w-3" />
+                      </span>
+                      <div className="inline-flex items-center gap-1 rounded-2xl border border-[var(--border-hairline)] bg-[#FAF8F5] px-3.5 py-2.5">
+                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#EA580C] [animation-delay:-0.2s]" />
+                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#EA580C] [animation-delay:-0.1s]" />
+                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#EA580C]" />
+                      </div>
                     </div>
                   )}
 
@@ -1772,119 +2003,6 @@ export function GenieCoPilot({
                     <p className="rounded-xl bg-[#B91C1C]/10 px-3 py-2 text-xs text-[#B91C1C]">
                       {visionError}
                     </p>
-                  )}
-
-                  {visionData && (
-                    <div className="space-y-2 rounded-2xl border border-[#EA580C]/25 bg-white p-3 text-[11px] shadow-xs">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-1.5">
-                            <Camera className="h-3.5 w-3.5 text-[#EA580C]" />
-                            <p className="font-bold text-[#1C1917]">
-                              {visionData.analysis.dishName}
-                            </p>
-                            <span
-                              className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
-                                visionData.analysis.confidence === "high"
-                                  ? "bg-[#15803D]/10 text-[#15803D]"
-                                  : visionData.analysis.confidence === "medium"
-                                    ? "bg-[#D97706]/10 text-[#92400E]"
-                                    : "bg-[#B91C1C]/10 text-[#B91C1C]"
-                              }`}
-                            >
-                              {visionData.analysis.confidence} conf.
-                            </span>
-                          </div>
-                          {visionData.analysis.alternatives.length > 0 && (
-                            <p className="mt-0.5 text-[10px] text-[#78716C]">
-                              Also possible: {visionData.analysis.alternatives.join(", ")}
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setVisionData(null)}
-                          aria-label="Clear food photo result"
-                          className="text-[#78716C] hover:text-[#1C1917]"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-
-                      {visionData.analysis.estimatedNutrition && (
-                        <p className="rounded-lg bg-[#FFF7ED] px-2 py-1 text-[10px] text-[#9A3412]">
-                          Est. ~{visionData.analysis.estimatedNutrition.kcalMin}–
-                          {visionData.analysis.estimatedNutrition.kcalMax} kcal · P{" "}
-                          {visionData.analysis.estimatedNutrition.proteinGramsMin}–
-                          {visionData.analysis.estimatedNutrition.proteinGramsMax}g · C{" "}
-                          {visionData.analysis.estimatedNutrition.carbsGramsMin}–
-                          {visionData.analysis.estimatedNutrition.carbsGramsMax}g · F{" "}
-                          {visionData.analysis.estimatedNutrition.fatGramsMin}–
-                          {visionData.analysis.estimatedNutrition.fatGramsMax}g (model estimate)
-                        </p>
-                      )}
-
-                      <p className="rounded-lg bg-[#FEF2F2] px-2 py-1 text-[10px] text-[#991B1B]">
-                        {visionData.analysis.allergenWarning}
-                      </p>
-
-                      {(visionData.catalogMatch.matchedDishes.length > 0 ||
-                        visionData.catalogMatch.similarDishes.length > 0) && (
-                        <div className="space-y-1">
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-[#78716C]">
-                            {visionData.catalogMatch.exactMatchFound
-                              ? "Exact catalogue matches"
-                              : "Exact dish unavailable — similar options nearby"}
-                          </p>
-                          {(visionData.catalogMatch.matchedDishes.length > 0
-                            ? visionData.catalogMatch.matchedDishes
-                            : visionData.catalogMatch.similarDishes
-                          )
-                            .slice(0, 3)
-                            .map((d) => (
-                              <div
-                                key={d.dishId}
-                                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] px-2.5 py-1.5"
-                              >
-                                <div className="min-w-0">
-                                  <p className="truncate font-semibold text-[#1C1917]">
-                                    {d.name}
-                                  </p>
-                                  <p className="truncate text-[10px] text-[#78716C]">
-                                    {d.restaurantName} · ₹{d.price} · {d.etaMinutes} min
-                                  </p>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={!d.safeForUser || busyDishId === d.dishId}
-                                  onClick={() => void onAddToCart(d.dishId)}
-                                  className="shrink-0 rounded-lg bg-[#EA580C] px-2 py-1 text-[10px] font-bold text-white disabled:bg-[#E7E5E4] disabled:text-[#78716C]"
-                                >
-                                  {d.safeForUser ? "ADD" : "Blocked"}
-                                </button>
-                              </div>
-                            ))}
-                        </div>
-                      )}
-
-                      {visionData.analysis.isFood && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void append({
-                              role: "user",
-                              content: `Generate a recipe and ingredient checklist for ${visionData.analysis.dishName}`,
-                            });
-                          }}
-                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#EA580C]/30 bg-[#FFF7ED] px-3 py-1.5 text-[11px] font-semibold text-[#EA580C] hover:bg-[#FFEDD5]"
-                        >
-                          <ChefHat className="h-3.5 w-3.5" />
-                          {visionData.catalogMatch.exactMatchFound
-                            ? "Show home recipe instead"
-                            : "Unavailable nearby — make recipe & checklist"}
-                        </button>
-                      )}
-                    </div>
                   )}
 
                   {error && (
@@ -1923,48 +2041,157 @@ export function GenieCoPilot({
                     </span>
                   </div>
 
+                  {/* Staged Photo Preview Bar (ChatGPT / Instagram style before sending) */}
+                  {pendingAttachment && (
+                    <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-[#EA580C]/25 bg-[#FFF7ED] p-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={pendingAttachment.previewUrl}
+                          alt="Attached food preview"
+                          className="h-12 w-12 shrink-0 rounded-xl border border-white object-cover shadow-xs"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-[11px] font-bold text-[#1C1917]">
+                            {visionBusy
+                              ? "Identifying photo…"
+                              : visionData?.analysis?.dishName
+                                ? `📷 ${visionData.analysis.dishName}`
+                                : pendingAttachment.fileName}
+                          </p>
+                          <p className="text-[10px] text-[#78716C]">
+                            {visionBusy
+                              ? "Wait a moment or type your question…"
+                              : "Ready! Type your question and send."}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingAttachment(null);
+                          setVisionData(null);
+                        }}
+                        aria-label="Remove attached photo"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-[#78716C] hover:text-[#1C1917]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+
                   <form
-                    onSubmit={handleSubmit}
-                    className="flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-white py-1.5 pl-2 pr-1.5 shadow-xs focus-within:border-[#EA580C]"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const trimmed = input.trim();
+                      if (isLoading || visionBusy) return;
+                      if (!trimmed && !pendingAttachment) return;
+
+                      if (pendingAttachment) {
+                        const nextOrdinal = messages.filter(
+                          (m) => m.role === "user",
+                        ).length;
+                        setUserAttachments((prev) => ({
+                          ...prev,
+                          [nextOrdinal]: {
+                            previewUrl: pendingAttachment.previewUrl,
+                            visionData,
+                          },
+                        }));
+                        const promptText =
+                          trimmed ||
+                          (visionData?.analysis?.dishName
+                            ? `What is the nutritional value and details of this ${visionData.analysis.dishName}?`
+                            : "What dish is in this photo?");
+                        setPendingAttachment(null);
+                        handleInputChange({
+                          target: { value: "" },
+                        } as React.ChangeEvent<HTMLInputElement>);
+                        void append({ role: "user", content: promptText });
+                        return;
+                      }
+
+                      handleSubmit(e);
+                    }}
+                    className="relative flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-white py-1.5 pl-2 pr-1.5 shadow-xs focus-within:border-[#EA580C]"
                   >
                     <input
-                      ref={fileInputRef}
+                      ref={cameraInputRef}
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
                       capture="environment"
                       onChange={handleImageSelected}
                       className="hidden"
-                      aria-label="Upload or capture food photo"
+                      aria-label="Take food photo with camera"
                     />
-                    <button
-                      type="button"
-                      disabled={visionBusy}
-                      onClick={() => fileInputRef.current?.click()}
-                      aria-label="Identify food photo"
-                      title="Upload or capture a food photo"
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#78716C] transition hover:bg-[#FFF7ED] hover:text-[#EA580C] disabled:opacity-40"
-                    >
-                      {visionBusy ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Camera className="h-4 w-4" strokeWidth={2} />
+                    <input
+                      ref={galleryInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleImageSelected}
+                      className="hidden"
+                      aria-label="Upload food photo from device"
+                    />
+
+                    {/* Take Photo / Upload from Device Menu */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        disabled={visionBusy}
+                        onClick={() => setAttachMenuOpen((p) => !p)}
+                        aria-label="Add food photo"
+                        title="Take photo or upload from device"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#78716C] transition hover:bg-[#FFF7ED] hover:text-[#EA580C] disabled:opacity-40"
+                      >
+                        {visionBusy ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Camera className="h-4 w-4" strokeWidth={2} />
+                        )}
+                      </button>
+
+                      {attachMenuOpen && (
+                        <div className="absolute bottom-11 left-0 z-30 w-44 rounded-2xl border border-[var(--border-hairline)] bg-white p-1.5 shadow-lg">
+                          <button
+                            type="button"
+                            onClick={() => cameraInputRef.current?.click()}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-semibold text-[#1C1917] hover:bg-[#FFF7ED] hover:text-[#EA580C]"
+                          >
+                            <Camera className="h-3.5 w-3.5 text-[#EA580C]" />
+                            Take Photo
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => galleryInputRef.current?.click()}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-semibold text-[#1C1917] hover:bg-[#FFF7ED] hover:text-[#EA580C]"
+                          >
+                            <ImageIcon className="h-3.5 w-3.5 text-[#EA580C]" />
+                            Upload from Device
+                          </button>
+                        </div>
                       )}
-                    </button>
+                    </div>
+
                     <input
                       value={input}
                       onChange={handleInputChange}
                       placeholder={
-                        effectiveLang === "hinglish"
-                          ? "Bolo ya kuch bhi pucho…"
-                          : effectiveLang === "hi"
-                            ? "कुछ भी पूछें…"
-                            : "Ask for anything…"
+                        pendingAttachment
+                          ? "Ask about this photo…"
+                          : effectiveLang === "hinglish"
+                            ? "Bolo ya kuch bhi pucho…"
+                            : effectiveLang === "hi"
+                              ? "कुछ भी पूछें…"
+                              : "Ask for anything…"
                       }
                       className="flex-1 bg-transparent text-xs text-[#1C1917] outline-none placeholder:text-[#78716C]"
                     />
                     <button
                       type="submit"
-                      disabled={isLoading || !input.trim()}
+                      disabled={
+                        isLoading ||
+                        visionBusy ||
+                        (!input.trim() && !pendingAttachment)
+                      }
                       aria-label="Send message"
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#EA580C] text-white transition hover:bg-[#C2410C] disabled:opacity-40"
                     >
@@ -1990,53 +2217,40 @@ export function GenieCoPilot({
           />
         )}
 
-        {open ? (
-          <motion.button
-            type="button"
-            whileHover={{ scale: 1.06 }}
-            whileTap={{ scale: 0.94 }}
-            onClick={() => onOpenChange(false)}
-            aria-label="Close Twiggy AI"
-            className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-[#EA580C]/30 bg-white shadow-[0_12px_30px_-6px_rgba(234,88,12,0.45)] ring-2 ring-white"
+        <motion.button
+          type="button"
+          whileHover={{ scale: 1.08, y: -4 }}
+          whileTap={{ scale: 0.94 }}
+          animate={pulseHappy ? { scale: [1, 1.18, 0.96, 1] } : { scale: 1 }}
+          onClick={() => onOpenChange(!open)}
+          aria-label={open ? "Close Twiggy AI" : "Open Twiggy AI"}
+          className="genie-float relative flex h-24 w-20 items-center justify-center focus:outline-none"
+        >
+          {/* Floating Ambient Ring */}
+          <span
+            aria-hidden="true"
+            className="absolute bottom-2 h-3 w-12 rounded-full bg-[#3B82F6]/35 blur-md"
+          />
+          {/* Sparkles */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2 top-1 animate-ping text-xs text-[#38BDF8]"
           >
-            <X className="h-6 w-6 text-[#EA580C]" strokeWidth={2.25} />
-          </motion.button>
-        ) : (
-          <motion.button
-            type="button"
-            whileHover={{ scale: 1.08, y: -4 }}
-            whileTap={{ scale: 0.94 }}
-            animate={pulseHappy ? { scale: [1, 1.18, 0.96, 1] } : { scale: 1 }}
-            onClick={() => onOpenChange(true)}
-            aria-label="Open Twiggy AI"
-            className="genie-float relative flex h-24 w-20 items-center justify-center focus:outline-none"
+            ✦
+          </span>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute right-1 top-5 animate-pulse text-[10px] text-[#93C5FD]"
           >
-            {/* Floating Ambient Ring */}
-            <span
-              aria-hidden="true"
-              className="absolute bottom-2 h-3 w-12 rounded-full bg-[#3B82F6]/35 blur-md"
-            />
-            {/* Sparkles */}
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute left-2 top-1 animate-ping text-xs text-[#38BDF8]"
-            >
-              ✦
-            </span>
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute right-1 top-5 animate-pulse text-[10px] text-[#93C5FD]"
-            >
-              ✧
-            </span>
+            ✧
+          </span>
 
-            {/* Custom Illustrated Floating Blue Genie SVG (Emerging from Ethereal Mist — NO LAMP) */}
-            <FloatingGenieSvg
-              idPrefix="fabGenie"
-              className="h-24 w-20 overflow-visible"
-            />
-          </motion.button>
-        )}
+          {/* Custom Illustrated Floating Blue Genie SVG (Emerging from Ethereal Mist — NO LAMP) */}
+          <FloatingGenieSvg
+            idPrefix="fabGenie"
+            className="h-24 w-20 overflow-visible"
+          />
+        </motion.button>
       </div>
     </>
   );
