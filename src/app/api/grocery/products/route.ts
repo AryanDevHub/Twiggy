@@ -22,13 +22,28 @@ export async function GET(req: NextRequest) {
       ? (rawSort as "featured" | "price_asc" | "price_desc" | "name")
       : "featured";
 
-    const products = await searchGroceryProducts({
+    const rawLimit = sp.get("limit");
+    const rawOffset = sp.get("offset");
+    const limit =
+      rawLimit && Number.isFinite(Number(rawLimit))
+        ? Math.min(Math.max(1, Number(rawLimit)), 200)
+        : undefined;
+    const offset =
+      rawOffset && Number.isFinite(Number(rawOffset))
+        ? Math.max(0, Number(rawOffset))
+        : 0;
+
+    const allProducts = await searchGroceryProducts({
       query,
       category,
       featuredOnly,
       inStockOnly,
       sort,
     });
+    const products =
+      limit !== undefined
+        ? allProducts.slice(offset, offset + limit)
+        : allProducts;
 
     if (query?.trim()) {
       const user = await getAuthenticatedUser(req).catch(() => null);
@@ -44,6 +59,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       categories: GROCERY_CATEGORIES,
       count: products.length,
+      totalCount: allProducts.length,
+      offset,
+      limit: limit ?? allProducts.length,
+      hasMore: offset + products.length < allProducts.length,
       products,
     });
   } catch (err) {

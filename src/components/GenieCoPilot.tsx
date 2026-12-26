@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { useChat } from "ai/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -54,10 +55,11 @@ interface GenieCoPilotProps {
   orders: OrderRecord[];
   busyDishId: string | null;
   happySignal: number;
+  screenContext?: string;
   onAddToCart: (dishId: string) => Promise<void>;
   onCartChanged: () => Promise<void>;
   onOrdersChanged: () => Promise<void>;
-  onTracesEmitted: (entries: TraceEntry[]) => void;
+  onTracesEmitted?: (entries: TraceEntry[]) => void;
 }
 
 type PillarTab = "fuel" | "calorie" | "mood";
@@ -528,11 +530,14 @@ export function GenieCoPilot({
   orders,
   busyDishId,
   happySignal,
+  screenContext,
   onAddToCart,
   onCartChanged,
   onOrdersChanged,
   onTracesEmitted,
 }: GenieCoPilotProps) {
+  const router = useRouter();
+  const pathname = usePathname() ?? "/";
   const [viewMode, setViewMode] = useState<"chat" | "voice">("chat");
   const [pillar, setPillar] = useState<PillarTab>("fuel");
   const [langPref, setLangPref] = useState<LanguagePref>("auto");
@@ -648,19 +653,19 @@ export function GenieCoPilot({
   );
 
   const memoryNote = useMemo(() => {
-    if (tasteMemory.orderCount === 0) return null;
-    return [
-      `Past orders: ${tasteMemory.orderCount}`,
-      tasteMemory.favoriteRestaurant
+    const parts: Array<string | null> = [
+      screenContext ?? null,
+      tasteMemory.orderCount > 0 ? `Past orders: ${tasteMemory.orderCount}` : null,
+      tasteMemory.orderCount > 0 && tasteMemory.favoriteRestaurant
         ? `favorite: ${tasteMemory.favoriteRestaurant.name}`
         : null,
-      tasteMemory.usualItems.length > 0
+      tasteMemory.orderCount > 0 && tasteMemory.usualItems.length > 0
         ? `usual items: ${tasteMemory.usualItems.map((u) => u.name).join(", ")}`
         : null,
-    ]
-      .filter(Boolean)
-      .join("; ");
-  }, [tasteMemory]);
+    ];
+    const joined = parts.filter(Boolean).join(" | ");
+    return joined || null;
+  }, [screenContext, tasteMemory]);
 
   const visionContext = useMemo(() => {
     if (!visionData?.analysis?.isFood) return null;
@@ -851,9 +856,27 @@ export function GenieCoPilot({
 
         const res = (inv.result ?? {}) as Record<string, unknown>;
         const blocked = res.blocked === true || res.ok === false;
-        if (inv.toolName === "add_to_cart" && !blocked) refreshCart = true;
+        if (
+          (inv.toolName === "add_to_cart" ||
+            inv.toolName === "manage_grocery_cart") &&
+          !blocked
+        ) {
+          refreshCart = true;
+        }
         if (inv.toolName === "view_cart") refreshCart = true;
-        if (inv.toolName === "place_order" && !blocked) {
+        if (inv.toolName === "preview_order" && !blocked) {
+          refreshCart = true;
+          if (pathname === "/") {
+            window.dispatchEvent(new CustomEvent("twiggy:open-cart"));
+          } else {
+            router.push("/?openCart=1");
+          }
+        }
+        if (
+          (inv.toolName === "place_order" ||
+            inv.toolName === "place_grocery_order") &&
+          !blocked
+        ) {
           refreshCart = true;
           refreshOrders = true;
         }
@@ -879,7 +902,7 @@ export function GenieCoPilot({
       }
     }
 
-    if (newEntries.length > 0) onTracesEmitted(newEntries);
+    if (newEntries.length > 0) onTracesEmitted?.(newEntries);
     if (refreshCart) void onCartChanged();
     if (refreshOrders) void onOrdersChanged();
   }, [
@@ -1094,7 +1117,7 @@ export function GenieCoPilot({
 
             {viewMode === "voice" ? (
               /* VOICE CHAT SCREEN (matches warm cream & golden waveform reference) */
-              <div className="flex flex-1 flex-col items-center justify-between gap-3 bg-gradient-to-b from-[#FFFBF5] via-[#FFF6EB] to-[#FAF8F5] px-5 py-6 text-center">
+              <div className="flex flex-1 flex-col items-center justify-between gap-3 bg-[#FAF8F5] px-5 py-6 text-center">
                 <div className="space-y-1">
                   <h3 className="font-serif text-2xl font-medium text-[#1C1917]">
                     Voice Chat
@@ -1146,7 +1169,7 @@ export function GenieCoPilot({
                   type="button"
                   onClick={toggleVoiceMic}
                   aria-label="Toggle microphone"
-                  className="flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-br from-[#F59E0B] to-[#EA580C] text-white shadow-lg transition hover:scale-105 active:scale-95"
+                  className="flex h-12 w-12 items-center justify-center rounded-full bg-[#EA580C] text-white shadow-lg transition hover:scale-105 hover:bg-[#C2410C] active:scale-95"
                 >
                   <Mic className="h-5 w-5" />
                 </button>
@@ -1526,6 +1549,38 @@ export function GenieCoPilot({
                                 {JSON.stringify(res, null, 2).slice(0, 400)}
                               </pre>
                             )}
+
+                            {!blocked &&
+                              (inv.toolName === "preview_order" ||
+                                inv.toolName === "place_order" ||
+                                inv.toolName === "place_grocery_order" ||
+                                inv.toolName === "add_to_cart" ||
+                                inv.toolName === "manage_grocery_cart") && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (pathname === "/") {
+                                        window.dispatchEvent(
+                                          new CustomEvent("twiggy:open-cart"),
+                                        );
+                                      } else {
+                                        router.push("/?openCart=1");
+                                      }
+                                    }}
+                                    className="rounded-lg border border-[var(--border-hairline)] bg-white px-2.5 py-1 text-[10px] font-bold text-[#1C1917] hover:border-[#EA580C] hover:text-[#EA580C]"
+                                  >
+                                    Review Cart →
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => router.push("/checkout")}
+                                    className="rounded-lg bg-[#EA580C] px-2.5 py-1 text-[10px] font-bold text-white hover:bg-[#C2410C]"
+                                  >
+                                    Proceed to Checkout →
+                                  </button>
+                                </div>
+                              )}
 
                             {/* Rich Inline Dish Cards (ranked deterministically with real explanations) */}
                             {inv.toolName === "get_menu" &&
@@ -2005,11 +2060,40 @@ export function GenieCoPilot({
                     </p>
                   )}
 
-                  {error && (
-                    <p className="rounded-xl bg-[#B91C1C]/10 px-3 py-2 text-xs text-[#B91C1C]">
-                      {error.message}
-                    </p>
-                  )}
+                  {error && (() => {
+                    const lastMsg = messages[messages.length - 1];
+                    const orderSucceeded = lastMsg?.toolInvocations?.some(
+                      (inv) =>
+                        inv.state === "result" &&
+                        (inv.toolName === "place_order" ||
+                          inv.toolName === "place_grocery_order") &&
+                        (inv.result as { ok?: boolean } | undefined)?.ok === true,
+                    );
+                    if (orderSucceeded) {
+                      return (
+                        <div className="space-y-2 rounded-2xl border border-[#15803D]/30 bg-[#F0FDF4] p-3 text-xs text-[#15803D]">
+                          <p className="font-bold">
+                            ✅ Order placed &amp; confirmed!
+                          </p>
+                          <p className="text-[11px] text-[#166534]">
+                            Your order is saved and being prepared by the kitchen.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => router.push("/checkout?track=1")}
+                            className="rounded-xl bg-[#15803D] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#166534]"
+                          >
+                            ✨ Track Rider on Live Map →
+                          </button>
+                        </div>
+                      );
+                    }
+                    return (
+                      <p className="rounded-xl bg-[#B91C1C]/10 px-3 py-2 text-xs text-[#B91C1C]">
+                        {error.message}
+                      </p>
+                    );
+                  })()}
                   <div ref={bottomRef} />
                 </div>
 

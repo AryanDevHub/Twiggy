@@ -807,7 +807,7 @@ export async function POST(req: NextRequest) {
 
       plan_day_meals: tool({
         description:
-          "CHAT-ONLY helper: build a 1-day illustrative meal plan (Breakfast/Pre-workout, Lunch, Evening Snack, Light Dinner) strictly from real safe open catalogue dishes in the user's city within their total daily budget. Never claim scheduled delivery is supported.",
+          "CHAT-ONLY helper: ONLY call this when the user explicitly asks for a FULL DAY / 1-DAY / whole-day meal plan covering multiple meals (e.g. 'plan my day', 'full day meal plan'). NEVER call this for a single meal like 'plan my dinner', 'lunch ideas', or 'breakfast' — use search_restaurants + get_menu instead.",
         parameters: z.object({
           dailyBudgetInr: z.number().int().min(200).max(5000).optional(),
           goal: z

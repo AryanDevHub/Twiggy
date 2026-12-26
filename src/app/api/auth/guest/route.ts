@@ -47,6 +47,7 @@ export async function POST() {
   res.cookies.set(SESSION_COOKIE_NAME, user.token, {
     httpOnly: true,
     sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     path: "/",
     expires: sessionExpiresAt,
   });

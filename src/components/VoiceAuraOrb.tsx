@@ -178,7 +178,7 @@ export function VoiceAuraOrb({
                     : { duration: 0.25 }
                 }
                 style={{ transformOrigin: "center" }}
-                className="h-full w-[3px] rounded-full bg-gradient-to-b from-[#F59E0B] to-[#EA580C]"
+                className="h-full w-[3px] rounded-full bg-[#EA580C]"
               />
             ))}
           </span>

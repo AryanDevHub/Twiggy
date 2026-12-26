@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import {
   AlertTriangle,
@@ -14,7 +15,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { CartDrawer } from "@/components/CartDrawer";
-import { GenieCoPilot } from "@/components/GenieCoPilot";
+import { useGlobalGenie } from "@/components/GlobalGenieProvider";
 import {
   GenieWaiterInline,
   GenieWaiterSplash,
@@ -120,6 +121,7 @@ const MIND_CATEGORIES: Array<{ label: string; query: string; img: string }> = [
 ];
 
 export default function HomePage() {
+  const router = useRouter();
   const isOnline = useOnlineStatus();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
@@ -127,17 +129,18 @@ export default function HomePage() {
   const mindScrollerRef = useRef<HTMLDivElement | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<QuickFilterId>("all");
+  const [visibleLimit, setVisibleLimit] = useState(12);
 
   const [selectedRestaurant, setSelectedRestaurant] =
     useState<RestaurantSummary | null>(null);
   const [cart, setCart] = useState<CartState | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [traces, setTraces] = useState<TraceEntry[]>([]);
 
+  const { setGenieOpen, triggerHappy } = useGlobalGenie();
   const [cartOpen, setCartOpen] = useState(false);
-  const [genieOpen, setGenieOpen] = useState(false);
-  const [showSplash, setShowSplash] = useState(true);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [showSplash, setShowSplash] = useState(false);
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
 
   useEffect(() => {
@@ -146,7 +149,6 @@ export default function HomePage() {
     }, 4500);
     return () => window.clearInterval(id);
   }, []);
-  const [happySignal, setHappySignal] = useState(0);
   const [savingProfile, setSavingProfile] = useState(false);
   const [busyDishId, setBusyDishId] = useState<string | null>(null);
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
@@ -224,57 +226,44 @@ export default function HomePage() {
   const bootstrapSession = useCallback(async () => {
     try {
       const meRes = await fetch("/api/me", { cache: "no-store" });
-      let activeProfile: UserProfile | null = null;
-      if (meRes.ok) {
-        activeProfile = ((await meRes.json()) as { user: UserProfile }).user;
-      } else {
-        const createRes = await fetch("/api/profile", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: "Twiggy Guest",
-            city: "Bengaluru",
-            diet: "veg",
-            allergens: [],
-            budget: 500,
-            fitnessGoal: "balanced",
-          }),
-        });
-        if (createRes.ok) {
-          activeProfile = ((await createRes.json()) as { user: UserProfile })
-            .user;
-        }
+      if (!meRes.ok) {
+        router.replace("/login");
+        return;
       }
+      const activeProfile = ((await meRes.json()) as { user: UserProfile }).user;
 
       if (activeProfile) {
         setProfile(activeProfile);
+        setAuthChecked(true);
+        setShowSplash(true);
         await Promise.all([
           fetchRestaurants({ city: activeProfile.city, filter: "all" }),
           fetchCart(),
           fetchOrders(),
         ]);
       } else {
-        showToast("error", "Could not initialize your live profile.");
+        router.replace("/login");
       }
     } catch {
       showToast("error", "Unable to reach the Twiggy Genie server.");
     }
-  }, [fetchCart, fetchOrders, fetchRestaurants, showToast]);
+  }, [fetchCart, fetchOrders, fetchRestaurants, router, showToast]);
 
   useEffect(() => {
     void bootstrapSession();
   }, [bootstrapSession]);
 
-  // Refetch live restaurants when search/filter/city changes
+  // Refetch live restaurants with 300ms search debounce when search/filter/city changes
   useEffect(() => {
     if (!profile) return;
+    setVisibleLimit(12);
     const handle = window.setTimeout(() => {
       void fetchRestaurants({
         city: profile.city,
         q: searchQuery,
         filter: activeFilter,
       });
-    }, 180);
+    }, 300);
     return () => window.clearTimeout(handle);
   }, [activeFilter, fetchRestaurants, profile, searchQuery]);
 
@@ -355,7 +344,6 @@ export default function HomePage() {
       });
       if (res.ok) {
         setPreview(null);
-        setTraces([]);
         await bootstrapSession();
         showToast("success", "Started a fresh eval session & Bearer token.");
       }
@@ -364,9 +352,25 @@ export default function HomePage() {
     }
   };
 
-  const pushTrace = useCallback((entries: TraceEntry[]) => {
-    setTraces((prev) => [...entries.reverse(), ...prev].slice(0, 60));
-  }, []);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("openCart") === "1") {
+      setCartOpen(true);
+      window.history.replaceState({}, "", "/");
+    }
+    const onOpenCart = () => setCartOpen(true);
+    const onCommerceUpdated = () => {
+      void fetchCart();
+      void fetchOrders();
+    };
+    window.addEventListener("twiggy:open-cart", onOpenCart);
+    window.addEventListener("twiggy:commerce-updated", onCommerceUpdated);
+    return () => {
+      window.removeEventListener("twiggy:open-cart", onOpenCart);
+      window.removeEventListener("twiggy:commerce-updated", onCommerceUpdated);
+    };
+  }, [fetchCart, fetchOrders]);
 
   const handleAddToCart = async (dishId: string, quantity = 1) => {
     setBusyDishId(dishId);
@@ -386,7 +390,7 @@ export default function HomePage() {
       } else {
         setCart(data as CartState);
         setPreview(null);
-        setHappySignal((n) => n + 1);
+        triggerHappy();
         showToast("success", "Added to cart.");
       }
     } finally {
@@ -480,7 +484,7 @@ export default function HomePage() {
         });
         if (match) {
           setPreview(null);
-          setHappySignal((n) => n + 1);
+          triggerHappy();
           await fetchCart();
           showToast(
             "success",
@@ -522,7 +526,7 @@ export default function HomePage() {
         return false;
       } else {
         setPreview(null);
-        setHappySignal((n) => n + 1);
+        triggerHappy();
         await Promise.all([fetchCart(), fetchOrders()]);
         showToast("success", `Order ${data.order_id} placed!`);
         return true;
@@ -563,6 +567,10 @@ export default function HomePage() {
 
   const cartCount =
     cart?.items.reduce((sum, i) => sum + i.quantity, 0) ?? 0;
+
+  if (!authChecked) {
+    return <div className="min-h-screen bg-[#FAF8F5]" />;
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -617,11 +625,7 @@ export default function HomePage() {
                 </AnimatePresence>
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    background:
-                      "linear-gradient(125deg, rgba(28, 25, 23, 0.88) 0%, rgba(124, 45, 18, 0.72) 54%, rgba(234, 88, 12, 0.48) 100%)",
-                  }}
+                  className="pointer-events-none absolute inset-0 bg-[#1C1917]/65"
                 />
 
                 <div className="relative z-10 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
@@ -803,8 +807,10 @@ export default function HomePage() {
                         }`}
                       >
                         <img
-                          src={cat.img}
+                          src={`${cat.img}&fm=webp`}
                           alt={cat.label}
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full rounded-full object-cover"
                         />
                       </span>
@@ -871,15 +877,28 @@ export default function HomePage() {
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {visibleRestaurants.map((restaurant) => (
-                <RestaurantCard
-                  key={restaurant.id}
-                  restaurant={restaurant}
-                  onSelect={setSelectedRestaurant}
-                />
-              ))}
-            </div>
+            <>
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {visibleRestaurants.slice(0, visibleLimit).map((restaurant) => (
+                  <RestaurantCard
+                    key={restaurant.id}
+                    restaurant={restaurant}
+                    onSelect={setSelectedRestaurant}
+                  />
+                ))}
+              </div>
+              {visibleRestaurants.length > visibleLimit && (
+                <div className="mt-8 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((n) => n + 12)}
+                    className="rounded-full border border-[var(--border-hairline)] bg-white px-6 py-2.5 text-xs font-bold text-[#1C1917] shadow-xs transition hover:border-[#EA580C] hover:text-[#EA580C]"
+                  >
+                    Show More Kitchens ({visibleRestaurants.length - visibleLimit} remaining)
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </main>
 
@@ -905,20 +924,6 @@ export default function HomePage() {
           onPreviewOrder={handlePreviewOrder}
           onPlaceOrder={handlePlaceOrder}
           onCancelOrder={handleCancelOrder}
-        />
-
-        {/* Expressive Floating Blue Genie Orb & Compact Docked Co-Pilot */}
-        <GenieCoPilot
-          open={genieOpen}
-          onOpenChange={setGenieOpen}
-          cart={cart}
-          orders={orders}
-          busyDishId={busyDishId}
-          happySignal={happySignal}
-          onAddToCart={(dishId) => handleAddToCart(dishId, 1)}
-          onCartChanged={fetchCart}
-          onOrdersChanged={fetchOrders}
-          onTracesEmitted={pushTrace}
         />
 
         {/* Policy Block & Action Toast Notification */}

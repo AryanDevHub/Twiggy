@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Fraunces, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
+import { GlobalGenieProvider } from "@/components/GlobalGenieProvider";
 
 const fraunces = Fraunces({
   subsets: ["latin"],
@@ -37,7 +38,7 @@ export default function RootLayout({
       className={`${fraunces.variable} ${plusJakarta.variable} ${jetbrainsMono.variable}`}
     >
       <body className="font-sans antialiased bg-[var(--bg-canvas)] text-[var(--text-primary)] selection:bg-[#EA580C]/15 selection:text-[#1C1917]">
-        {children}
+        <GlobalGenieProvider>{children}</GlobalGenieProvider>
       </body>
     </html>
   );

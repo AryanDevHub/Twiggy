@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertTriangle,
@@ -286,15 +287,24 @@ export function CartDrawer({
                       </div>
 
                       {!preview && (
-                        <button
-                          type="button"
-                          disabled={busy || address.trim().length < 3}
-                          onClick={() => void onPreviewOrder(address.trim())}
-                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#1C1917] py-3 text-sm font-semibold text-[#FFFFFF] transition-colors hover:bg-[#EA580C] active:scale-[0.98] disabled:opacity-40"
-                        >
-                          <Lock className="h-4 w-4" />
-                          Proceed to preview bill
-                        </button>
+                        <div className="space-y-2">
+                          <Link
+                            href="/checkout"
+                            onClick={onClose}
+                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#EA580C] py-3 text-sm font-bold text-[#FFFFFF] shadow-sm transition-colors hover:bg-[#C2410C] active:scale-[0.98]"
+                          >
+                            Proceed to Checkout (UPI / Card / Wallet) →
+                          </Link>
+                          <button
+                            type="button"
+                            disabled={busy || address.trim().length < 3}
+                            onClick={() => void onPreviewOrder(address.trim())}
+                            className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] py-2.5 text-xs font-semibold text-[#1C1917] transition-colors hover:border-[#EA580C] hover:text-[#EA580C] active:scale-[0.98] disabled:opacity-40"
+                          >
+                            <Lock className="h-3.5 w-3.5" />
+                            Quick Preview &amp; Lock Bill
+                          </button>
+                        </div>
                       )}
 
                       {preview && countdown && (

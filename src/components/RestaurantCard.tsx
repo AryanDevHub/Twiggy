@@ -59,15 +59,17 @@ export function RestaurantCard({
       <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#F3EFE9]">
         {!imgError ? (
           <img
-            src={photo}
+            src={photo.includes("?") ? `${photo}&fm=webp` : photo}
             alt={restaurant.name}
+            loading="lazy"
+            decoding="async"
             onError={() => setImgError(true)}
             className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04] ${
               !restaurant.isOpen ? "grayscale" : ""
             }`}
           />
         ) : (
-          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#FDE68A]/40 to-[#FDBA74]/40 text-[#EA580C]">
+          <div className="flex h-full w-full items-center justify-center bg-[#FFF7ED] text-[#EA580C]">
             <UtensilsCrossed className="h-8 w-8" />
           </div>
         )}
