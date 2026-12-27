@@ -25,6 +25,7 @@ import {
   UtensilsCrossed,
   XCircle,
 } from "lucide-react";
+import { GenieWaiterInline } from "@/components/GenieWaiterLoader";
 import {
   LiveOrderTracking,
   type TrackingFoodOrder,
@@ -571,10 +572,7 @@ function OrdersHubInner() {
         )}
 
         {loading ? (
-          <div className="space-y-4">
-            <div className="h-72 animate-pulse rounded-2xl bg-white/80" />
-            <div className="h-28 animate-pulse rounded-2xl bg-white/80" />
-          </div>
+          <GenieWaiterInline label="Warming up your orders & live map..." />
         ) : tab === "active" ? (
           activeOrders.length === 0 ? (
             <div className="rounded-2xl border border-[#E9E9EB] bg-white px-6 py-16 text-center shadow-[0_4px_18px_rgba(40,44,63,0.04)]">
@@ -956,8 +954,10 @@ export default function OrdersPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-[#F1F1F6] text-sm font-semibold text-[#686B78]">
-          Loading your orders…
+        <div className="flex min-h-screen items-center justify-center bg-gradient-to-b from-white to-[#FFFBF7] px-6">
+          <div className="w-full max-w-[420px]">
+            <GenieWaiterInline label="Gliding your orders in..." />
+          </div>
         </div>
       }
     >

@@ -13,6 +13,8 @@ import {
   XCircle,
 } from "lucide-react";
 
+import { GenieWaiterInline } from "@/components/GenieWaiterLoader";
+
 interface ApplicationRow {
   id: string;
   applicantUserId: string;
@@ -576,10 +578,7 @@ export default function AdminPartnersPage() {
         )}
 
         {adminTab === "applications" && (loading ? (
-          <div className="flex items-center justify-center py-20 text-[#57534E]">
-            <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-            Loading applications...
-          </div>
+          <GenieWaiterInline label="Loading partner applications..." />
         ) : apps.length === 0 ? (
           <div className="rounded-3xl border border-[var(--border-hairline)] bg-[#FFFFFF] p-12 text-center">
             <Clock className="mx-auto h-9 w-9 text-[#78716C]" />

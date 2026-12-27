@@ -24,6 +24,7 @@ import {
   Utensils,
   Wallet,
 } from "lucide-react";
+import { GenieWaiterInline } from "@/components/GenieWaiterLoader";
 import {
   ALLERGENS,
   CITIES,
@@ -378,10 +379,7 @@ export default function ProfileTasteDnaPage() {
 
       <main className="mx-auto max-w-6xl px-4 py-6 pb-24">
         {loading ? (
-          <div className="space-y-4">
-            <div className="h-28 animate-pulse rounded-3xl bg-white" />
-            <div className="h-52 animate-pulse rounded-3xl bg-white" />
-          </div>
+          <GenieWaiterInline label="Loading your profile & Genie Wallet..." />
         ) : !dna ? (
           <div className="mx-auto max-w-md rounded-3xl border border-[var(--border-hairline)] bg-white p-8 text-center">
             <Sparkles className="mx-auto h-9 w-9 text-[#EA580C]" />

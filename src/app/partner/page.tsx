@@ -25,6 +25,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import { GenieWaiterSplash } from "@/components/GenieWaiterLoader";
 import { PartnerAnalyticsDashboard } from "@/components/PartnerAnalyticsDashboard";
 import { computePartnerAnalytics, type AnalyticsReviewInput } from "@/lib/partner-analytics";
 import { VOICE_CONTROL_EVENT, type VoiceUiAction } from "@/lib/voice-control";
@@ -618,12 +619,7 @@ function PartnerDashboardInner() {
   };
 
   if (loading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#FAF8F5] text-[#44403C]">
-        <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#EA580C]" />
-        Loading Partner Console...
-      </div>
-    );
+    return <GenieWaiterSplash loop durationMs={2400} />;
   }
 
   // Real user with no approved restaurant yet -> show onboarding/application status
