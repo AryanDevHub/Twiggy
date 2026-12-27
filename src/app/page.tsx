@@ -218,8 +218,45 @@ export default function HomePage() {
           cache: "no-store",
         });
         if (res.ok) {
-          const data = await res.json();
-          setContextRecs(data);
+          const data = (await res.json()) as {
+            timeSlot?: { label?: string; rationale?: string };
+            weather?: { available?: boolean; summary?: string; source?: string };
+            recommendations?: Array<{
+              dishId: string;
+              name: string;
+              restaurantName: string;
+              price: number;
+              rating: number;
+              reason: string;
+            }>;
+            picks?: Array<{
+              dishId: string;
+              name: string;
+              restaurantName: string;
+              price: number;
+              rating: number;
+              reason: string;
+            }>;
+          };
+          const list = Array.isArray(data.recommendations)
+            ? data.recommendations
+            : Array.isArray(data.picks)
+              ? data.picks
+              : [];
+          if (data.timeSlot && data.weather) {
+            setContextRecs({
+              timeSlot: {
+                label: data.timeSlot.label ?? "Right Now",
+                rationale: data.timeSlot.rationale ?? "",
+              },
+              weather: {
+                available: Boolean(data.weather.available),
+                summary: data.weather.summary ?? "",
+                source: data.weather.source ?? "time-only-fallback",
+              },
+              picks: list,
+            });
+          }
         }
       } catch {
         // Non-blocking contextual strip
@@ -956,7 +993,7 @@ export default function HomePage() {
               })}
             </div>
 
-            {contextRecs && contextRecs.picks.length > 0 && (
+            {contextRecs && Array.isArray(contextRecs.picks) && contextRecs.picks.length > 0 && (
               <div className="mt-5 rounded-2xl border border-[var(--border-hairline)] bg-[#FAF8F5] p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
