@@ -27,6 +27,7 @@ interface MenuModalProps {
     quantity?: number,
     selectedOptions?: Array<{ groupId: string; optionId: string }>,
   ) => Promise<void>;
+  onSetDishQty?: (dishId: string, quantity: number) => Promise<void>;
 }
 
 export function MenuModal({
@@ -35,6 +36,7 @@ export function MenuModal({
   busyDishId,
   onClose,
   onAddDish,
+  onSetDishQty,
 }: MenuModalProps) {
   const router = useRouter();
   const [creatingGroup, setCreatingGroup] = useState(false);
@@ -506,13 +508,28 @@ export function MenuModal({
                         <div className="-mt-3.5">
                           {qty > 0 ? (
                             <div className="flex items-center gap-2 rounded-lg border border-[#15803D] bg-[#FFFFFF] px-2 py-1 font-mono text-xs font-bold text-[#15803D] shadow-sm">
-                              <Minus className="h-3 w-3 opacity-40" />
-                              <span className="tabular-nums">{qty}</span>
                               <button
                                 type="button"
-                                disabled={busyDishId === dish.id}
-                                onClick={() => void onAddDish(dish.id, 1)}
+                                onClick={() =>
+                                  onSetDishQty
+                                    ? void onSetDishQty(dish.id, qty - 1)
+                                    : void onAddDish(dish.id, -1)
+                                }
+                                aria-label={`Decrease quantity of ${dish.name}`}
+                                className="flex h-5 w-5 items-center justify-center rounded transition hover:bg-[#DCFCE7] active:scale-90"
+                              >
+                                <Minus className="h-3.5 w-3.5" />
+                              </button>
+                              <span className="min-w-[1ch] text-center tabular-nums">{qty}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSetDishQty
+                                    ? void onSetDishQty(dish.id, qty + 1)
+                                    : void onAddDish(dish.id, 1)
+                                }
                                 aria-label={`Add one more ${dish.name}`}
+                                className="flex h-5 w-5 items-center justify-center rounded transition hover:bg-[#DCFCE7] active:scale-90"
                               >
                                 <Plus className="h-3.5 w-3.5" />
                               </button>

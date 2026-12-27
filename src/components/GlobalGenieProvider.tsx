@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -51,6 +52,7 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [busyDishId, setBusyDishId] = useState<string | null>(null);
   const [happySignal, setHappySignal] = useState(0);
+  const cartReqSeqRef = useRef<Map<string, number>>(new Map());
   const isPreAuthRoute =
     pathname.startsWith("/login") ||
     pathname.startsWith("/guest") ||
@@ -108,9 +110,18 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
   }, [pathname, isPreAuthRoute, fetchCart, fetchOrders]);
 
   useEffect(() => {
-    const onUpdated = () => {
+    const onUpdated = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ source?: string; cart?: CartState } | undefined>
+      ).detail;
+      if (detail?.cart) {
+        setCart(detail.cart);
+        if (detail.source === "food") return;
+      }
       void fetchCart();
-      void fetchOrders();
+      if (detail?.source !== "food") {
+        void fetchOrders();
+      }
     };
     window.addEventListener("twiggy:commerce-updated", onUpdated);
     return () => window.removeEventListener("twiggy:commerce-updated", onUpdated);
@@ -118,6 +129,32 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
 
   const handleAddToCart = useCallback(
     async (dishId: string) => {
+      const seq = (cartReqSeqRef.current.get(dishId) ?? 0) + 1;
+      cartReqSeqRef.current.set(dishId, seq);
+      const prevCart = cart;
+      // Instant optimistic bump for existing cart items (0ms UI lag)
+      if (prevCart && prevCart.items.some((i) => i.dishId === dishId)) {
+        const items = prevCart.items.map((i) =>
+          i.dishId === dishId
+            ? { ...i, quantity: i.quantity + 1, lineTotal: (i.quantity + 1) * i.unitPrice }
+            : i,
+        );
+        const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
+        const taxAmount = Math.round(subtotal * 0.05);
+        const optimistic: CartState = {
+          ...prevCart,
+          items,
+          subtotal,
+          taxAmount,
+          totalAmount: subtotal + taxAmount + prevCart.deliveryFee,
+        };
+        setCart(optimistic);
+        window.dispatchEvent(
+          new CustomEvent("twiggy:commerce-updated", {
+            detail: { source: "food", cart: optimistic },
+          }),
+        );
+      }
       setBusyDishId(dishId);
       try {
         const res = await fetch("/api/commerce/cart", {
@@ -125,15 +162,123 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ dishId, quantity: 1 }),
         });
+        if (cartReqSeqRef.current.get(dishId) !== seq) return;
         if (res.ok) {
+          const updated = (await res.json()) as CartState;
+          setCart(updated);
           setHappySignal((n) => n + 1);
-          await refreshCommerce();
+          window.dispatchEvent(
+            new CustomEvent("twiggy:commerce-updated", {
+              detail: { source: "food", cart: updated },
+            }),
+          );
+        } else {
+          setCart(prevCart);
+          if (prevCart) {
+            window.dispatchEvent(
+              new CustomEvent("twiggy:commerce-updated", {
+                detail: { source: "food", cart: prevCart },
+              }),
+            );
+          }
+        }
+      } catch {
+        if (cartReqSeqRef.current.get(dishId) !== seq) return;
+        setCart(prevCart);
+        if (prevCart) {
+          window.dispatchEvent(
+            new CustomEvent("twiggy:commerce-updated", {
+              detail: { source: "food", cart: prevCart },
+            }),
+          );
         }
       } finally {
-        setBusyDishId(null);
+        if (cartReqSeqRef.current.get(dishId) === seq) {
+          setBusyDishId(null);
+        }
       }
     },
-    [refreshCommerce],
+    [cart],
+  );
+
+  const handleSetDishQty = useCallback(
+    async (dishId: string, nextQty: number) => {
+      const qty = Math.max(0, Math.min(20, Math.round(nextQty)));
+      const seq = (cartReqSeqRef.current.get(dishId) ?? 0) + 1;
+      cartReqSeqRef.current.set(dishId, seq);
+      const prevCart = cart;
+      // Instant optimistic update (0ms UI lag)
+      if (prevCart) {
+        const items =
+          qty === 0
+            ? prevCart.items.filter((i) => i.dishId !== dishId)
+            : prevCart.items.map((i) =>
+                i.dishId === dishId
+                  ? { ...i, quantity: qty, lineTotal: qty * i.unitPrice }
+                  : i,
+              );
+        const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
+        const taxAmount = Math.round(subtotal * 0.05);
+        const deliveryFee = items.length > 0 ? prevCart.deliveryFee || 30 : 0;
+        const optimistic: CartState = {
+          ...prevCart,
+          restaurant: items.length > 0 ? prevCart.restaurant : null,
+          items,
+          subtotal,
+          taxAmount,
+          deliveryFee,
+          totalAmount: subtotal + taxAmount + deliveryFee,
+        };
+        setCart(optimistic);
+        window.dispatchEvent(
+          new CustomEvent("twiggy:commerce-updated", {
+            detail: { source: "food", cart: optimistic },
+          }),
+        );
+      }
+      setBusyDishId(dishId);
+      try {
+        const res = await fetch("/api/commerce/cart", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dishId, quantity: qty }),
+        });
+        if (cartReqSeqRef.current.get(dishId) !== seq) return;
+        if (res.ok) {
+          const updated = (await res.json()) as CartState;
+          setCart(updated);
+          window.dispatchEvent(
+            new CustomEvent("twiggy:commerce-updated", {
+              detail: { source: "food", cart: updated },
+            }),
+          );
+        } else {
+          setCart(prevCart);
+          if (prevCart) {
+            window.dispatchEvent(
+              new CustomEvent("twiggy:commerce-updated", {
+                detail: { source: "food", cart: prevCart },
+              }),
+            );
+          }
+        }
+      } catch {
+        if (cartReqSeqRef.current.get(dishId) !== seq) return;
+        setCart(prevCart);
+        if (prevCart) {
+          window.dispatchEvent(
+            new CustomEvent("twiggy:commerce-updated", {
+              detail: { source: "food", cart: prevCart },
+            }),
+          );
+        }
+      } finally {
+        if (cartReqSeqRef.current.get(dishId) === seq) {
+          setBusyDishId(null);
+        }
+      }
+    },
+    [cart],
   );
 
   const screenContext = useMemo(() => {
@@ -173,6 +318,7 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
           happySignal={happySignal}
           screenContext={screenContext}
           onAddToCart={handleAddToCart}
+          onSetDishQty={handleSetDishQty}
           onCartChanged={refreshCommerce}
           onOrdersChanged={refreshCommerce}
         />

@@ -12,6 +12,7 @@ import {
   CloudSun,
   Flame,
   MapPin,
+  Minus,
   Plus,
   ShieldCheck,
   ShoppingBag,
@@ -131,6 +132,7 @@ export default function HomePage() {
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
   const [loadingRestaurants, setLoadingRestaurants] = useState(true);
   const mindScrollerRef = useRef<HTMLDivElement | null>(null);
+  const cartReqSeqRef = useRef<Map<string, number>>(new Map());
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<QuickFilterId>("all");
   const [visibleLimit, setVisibleLimit] = useState(12);
@@ -456,9 +458,19 @@ export default function HomePage() {
       window.history.replaceState({}, "", "/");
     }
     const onOpenCart = () => setCartOpen(true);
-    const onCommerceUpdated = () => {
+    const onCommerceUpdated = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ source?: string; cart?: CartState } | undefined>
+      ).detail;
+      if (detail?.cart) {
+        setCart(detail.cart);
+        setPreview(null);
+        if (detail.source === "food") return;
+      }
       void fetchCart();
-      void fetchOrders();
+      if (detail?.source !== "food") {
+        void fetchOrders();
+      }
     };
     const onVoiceControl = (event: Event) => {
       const action = (event as CustomEvent<VoiceUiAction>).detail;
@@ -500,6 +512,41 @@ export default function HomePage() {
     quantity = 1,
     selectedOptions?: Array<{ groupId: string; optionId: string }>,
   ) => {
+    const seq = (cartReqSeqRef.current.get(dishId) ?? 0) + 1;
+    cartReqSeqRef.current.set(dishId, seq);
+    const prevCart = cart;
+    const isSimpleExistingBump =
+      (!selectedOptions || selectedOptions.length === 0) &&
+      prevCart &&
+      prevCart.items.some((i) => i.dishId === dishId);
+    if (isSimpleExistingBump && prevCart) {
+      const items = prevCart.items.map((i) =>
+        i.dishId === dishId
+          ? {
+              ...i,
+              quantity: Math.max(1, Math.min(20, i.quantity + quantity)),
+              lineTotal:
+                Math.max(1, Math.min(20, i.quantity + quantity)) * i.unitPrice,
+            }
+          : i,
+      );
+      const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
+      const taxAmount = Math.round(subtotal * 0.05);
+      const optimistic: CartState = {
+        ...prevCart,
+        items,
+        subtotal,
+        taxAmount,
+        totalAmount: subtotal + taxAmount + prevCart.deliveryFee,
+      };
+      setCart(optimistic);
+      setPreview(null);
+      window.dispatchEvent(
+        new CustomEvent("twiggy:commerce-updated", {
+          detail: { source: "food", cart: optimistic },
+        }),
+      );
+    }
     setBusyDishId(dishId);
     setWorkspaceBusy(true);
     try {
@@ -515,20 +562,138 @@ export default function HomePage() {
         }),
       });
       const data = await res.json();
+      if (cartReqSeqRef.current.get(dishId) !== seq) return;
       if (!res.ok) {
+        if (isSimpleExistingBump) {
+          setCart(prevCart);
+          if (prevCart) {
+            window.dispatchEvent(
+              new CustomEvent("twiggy:commerce-updated", {
+                detail: { source: "food", cart: prevCart },
+              }),
+            );
+          }
+        }
         showToast(
           "error",
           `${data.error ?? "BLOCKED"}: ${data.message ?? "Blocked by safety policy."}`,
         );
       } else {
-        setCart(data as CartState);
+        const updated = data as CartState;
+        setCart(updated);
         setPreview(null);
         triggerHappy();
-        showToast("success", "Added to cart.");
+        window.dispatchEvent(
+          new CustomEvent("twiggy:commerce-updated", {
+            detail: { source: "food", cart: updated },
+          }),
+        );
+        if (!isSimpleExistingBump) {
+          showToast("success", "Added to cart.");
+        }
       }
+    } catch {
+      if (cartReqSeqRef.current.get(dishId) !== seq) return;
+      if (isSimpleExistingBump) {
+        setCart(prevCart);
+        if (prevCart) {
+          window.dispatchEvent(
+            new CustomEvent("twiggy:commerce-updated", {
+              detail: { source: "food", cart: prevCart },
+            }),
+          );
+        }
+      }
+      showToast("error", "Could not update cart. Please try again.");
     } finally {
-      setBusyDishId(null);
-      setWorkspaceBusy(false);
+      if (cartReqSeqRef.current.get(dishId) === seq) {
+        setBusyDishId(null);
+        setWorkspaceBusy(false);
+      }
+    }
+  };
+
+  const handleSetDishQty = async (dishId: string, nextQty: number) => {
+    const qty = Math.max(0, Math.min(20, Math.round(nextQty)));
+    const seq = (cartReqSeqRef.current.get(dishId) ?? 0) + 1;
+    cartReqSeqRef.current.set(dishId, seq);
+    const prevCart = cart;
+    if (prevCart) {
+      const items =
+        qty === 0
+          ? prevCart.items.filter((i) => i.dishId !== dishId)
+          : prevCart.items.map((i) =>
+              i.dishId === dishId
+                ? { ...i, quantity: qty, lineTotal: qty * i.unitPrice }
+                : i,
+            );
+      const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
+      const taxAmount = Math.round(subtotal * 0.05);
+      const deliveryFee = items.length > 0 ? prevCart.deliveryFee || 30 : 0;
+      const optimistic: CartState = {
+        ...prevCart,
+        restaurant: items.length > 0 ? prevCart.restaurant : null,
+        items,
+        subtotal,
+        taxAmount,
+        deliveryFee,
+        totalAmount: subtotal + taxAmount + deliveryFee,
+      };
+      setCart(optimistic);
+      setPreview(null);
+      window.dispatchEvent(
+        new CustomEvent("twiggy:commerce-updated", {
+          detail: { source: "food", cart: optimistic },
+        }),
+      );
+    }
+    setBusyDishId(dishId);
+    try {
+      const res = await fetch("/api/commerce/cart", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dishId, quantity: qty }),
+      });
+      const data = await res.json();
+      if (cartReqSeqRef.current.get(dishId) !== seq) return;
+      if (!res.ok) {
+        setCart(prevCart);
+        if (prevCart) {
+          window.dispatchEvent(
+            new CustomEvent("twiggy:commerce-updated", {
+              detail: { source: "food", cart: prevCart },
+            }),
+          );
+        }
+        showToast(
+          "error",
+          `${data.error ?? "BLOCKED"}: ${data.message ?? "Could not update quantity."}`,
+        );
+      } else {
+        const updated = data as CartState;
+        setCart(updated);
+        setPreview(null);
+        window.dispatchEvent(
+          new CustomEvent("twiggy:commerce-updated", {
+            detail: { source: "food", cart: updated },
+          }),
+        );
+      }
+    } catch {
+      if (cartReqSeqRef.current.get(dishId) !== seq) return;
+      setCart(prevCart);
+      if (prevCart) {
+        window.dispatchEvent(
+          new CustomEvent("twiggy:commerce-updated", {
+            detail: { source: "food", cart: prevCart },
+          }),
+        );
+      }
+      showToast("error", "Could not update quantity. Please try again.");
+    } finally {
+      if (cartReqSeqRef.current.get(dishId) === seq) {
+        setBusyDishId(null);
+      }
     }
   };
 
@@ -1016,7 +1181,11 @@ export default function HomePage() {
                   </button>
                 </div>
                 <div className="no-scrollbar flex items-stretch gap-3 overflow-x-auto pb-1">
-                  {contextRecs.picks.map((pick) => (
+                  {contextRecs.picks.map((pick) => {
+                    const qty = (cart?.items ?? [])
+                      .filter((i) => i.dishId === pick.dishId)
+                      .reduce((sum, i) => sum + i.quantity, 0);
+                    return (
                     <div
                       key={pick.dishId}
                       className="flex w-60 shrink-0 flex-col justify-between rounded-xl border border-[var(--border-hairline)] bg-white p-3"
@@ -1036,18 +1205,41 @@ export default function HomePage() {
                         <span className="font-mono text-xs font-bold text-[#1C1917]">
                           ₹{pick.price}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => void handleAddToCart(pick.dishId, 1)}
-                          disabled={busyDishId === pick.dishId}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#EA580C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#C2410C] disabled:opacity-50"
-                        >
-                          <Plus className="h-3 w-3" />
-                          {busyDishId === pick.dishId ? "Adding" : "ADD"}
-                        </button>
+                        {qty > 0 ? (
+                          <div className="inline-flex items-center gap-1.5 rounded-full border border-[#15803D] bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#15803D] shadow-xs">
+                            <button
+                              type="button"
+                              aria-label={`Decrease quantity of ${pick.name}`}
+                              onClick={() => void handleSetDishQty(pick.dishId, qty - 1)}
+                              className="flex h-5 w-5 items-center justify-center rounded-full transition hover:bg-[#DCFCE7] active:scale-90"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="min-w-[1.5ch] text-center tabular-nums">{qty}</span>
+                            <button
+                              type="button"
+                              aria-label={`Increase quantity of ${pick.name}`}
+                              onClick={() => void handleSetDishQty(pick.dishId, qty + 1)}
+                              className="flex h-5 w-5 items-center justify-center rounded-full transition hover:bg-[#DCFCE7] active:scale-90"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleAddToCart(pick.dishId, 1)}
+                            disabled={busyDishId === pick.dishId}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#EA580C] px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-[#C2410C] active:scale-95 disabled:opacity-50"
+                          >
+                            <Plus className="h-3 w-3" />
+                            {busyDishId === pick.dishId ? "Adding" : "ADD"}
+                          </button>
+                        )}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1111,6 +1303,7 @@ export default function HomePage() {
           busyDishId={busyDishId}
           onClose={() => setSelectedRestaurant(null)}
           onAddDish={handleAddToCart}
+          onSetDishQty={handleSetDishQty}
         />
 
         {/* Slide-Over Live Cart & Order Tracker Drawer */}
@@ -1122,6 +1315,7 @@ export default function HomePage() {
           busy={workspaceBusy}
           onClose={() => setCartOpen(false)}
           onAddQuantity={handleAddToCart}
+          onSetDishQty={handleSetDishQty}
           onClearCart={handleClearCart}
           onPreviewOrder={handlePreviewOrder}
           onPlaceOrder={handlePlaceOrder}

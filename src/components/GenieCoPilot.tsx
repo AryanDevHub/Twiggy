@@ -18,6 +18,7 @@ import {
   Loader2,
   MessageSquare,
   Mic,
+  Minus,
   Plus,
   RotateCcw,
   ShieldAlert,
@@ -72,6 +73,7 @@ interface GenieCoPilotProps {
   happySignal: number;
   screenContext?: string;
   onAddToCart: (dishId: string) => Promise<void>;
+  onSetDishQty?: (dishId: string, quantity: number) => Promise<void>;
   onCartChanged: () => Promise<void>;
   onOrdersChanged: () => Promise<void>;
   onTracesEmitted?: (entries: TraceEntry[]) => void;
@@ -547,6 +549,7 @@ export function GenieCoPilot({
   happySignal,
   screenContext,
   onAddToCart,
+  onSetDishQty,
   onCartChanged,
   onOrdersChanged,
   onTracesEmitted,
@@ -1560,10 +1563,93 @@ export function GenieCoPilot({
     startVoiceMic();
   };
 
-  const cartDishIds = useMemo(
-    () => new Set((cart?.items ?? []).map((i) => i.dishId)),
-    [cart],
-  );
+  const qtyByDishId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of cart?.items ?? []) {
+      map.set(item.dishId, (map.get(item.dishId) ?? 0) + item.quantity);
+    }
+    return map;
+  }, [cart]);
+
+  const renderChatQtyControl = (
+    dishId: string,
+    opts?: {
+      disabled?: boolean;
+      blockedLabel?: string;
+      fullWidth?: boolean;
+      addLabel?: string;
+      variant?: "solid" | "outline";
+    },
+  ) => {
+    const qty = qtyByDishId.get(dishId) ?? 0;
+    if (opts?.disabled) {
+      return (
+        <button
+          type="button"
+          disabled
+          className={`shrink-0 rounded-lg bg-[#E7E5E4] px-2.5 py-1 text-[10px] font-bold text-[#78716C] ${
+            opts.fullWidth ? "mt-2 w-full" : ""
+          }`}
+        >
+          {opts.blockedLabel ?? "Blocked"}
+        </button>
+      );
+    }
+    if (qty > 0) {
+      return (
+        <div
+          className={`inline-flex shrink-0 items-center justify-between gap-1.5 rounded-xl border border-[#15803D] bg-white px-1.5 py-1 font-mono text-[11px] font-bold text-[#15803D] shadow-xs ${
+            opts?.fullWidth ? "mt-2 w-full" : ""
+          }`}
+        >
+          <button
+            type="button"
+            aria-label="Decrease quantity"
+            onClick={() =>
+              onSetDishQty
+                ? void onSetDishQty(dishId, qty - 1)
+                : void onAddToCart(dishId)
+            }
+            className="flex h-5 w-5 items-center justify-center rounded-lg transition hover:bg-[#DCFCE7] active:scale-90"
+          >
+            <Minus className="h-3 w-3" />
+          </button>
+          <span className="min-w-[1.5ch] text-center tabular-nums">{qty}</span>
+          <button
+            type="button"
+            aria-label="Increase quantity"
+            onClick={() =>
+              onSetDishQty
+                ? void onSetDishQty(dishId, qty + 1)
+                : void onAddToCart(dishId)
+            }
+            className="flex h-5 w-5 items-center justify-center rounded-lg transition hover:bg-[#DCFCE7] active:scale-90"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
+        </div>
+      );
+    }
+    const isSolid = opts?.variant === "solid";
+    return (
+      <button
+        type="button"
+        disabled={busyDishId === dishId}
+        onClick={() => void onAddToCart(dishId)}
+        className={`shrink-0 rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition active:scale-95 disabled:opacity-60 ${
+          opts?.fullWidth ? "mt-2 w-full" : ""
+        } ${
+          isSolid
+            ? "bg-[#EA580C] text-white hover:bg-[#C2410C]"
+            : "border border-[#EA580C]/50 bg-white text-[#EA580C] hover:bg-[#EA580C] hover:text-white"
+        }`}
+      >
+        <span className="inline-flex items-center justify-center gap-0.5">
+          <Plus className="h-3 w-3" /> {opts?.addLabel ?? "ADD"}
+        </span>
+      </button>
+    );
+  };
 
   const auraMode: AuraMode = listening
     ? "listening"
@@ -2231,14 +2317,11 @@ export function GenieCoPilot({
                                         {d.restaurantName} · ₹{d.price} · {d.etaMinutes} min
                                       </p>
                                     </div>
-                                    <button
-                                      type="button"
-                                      disabled={!d.safeForUser || busyDishId === d.dishId}
-                                      onClick={() => void onAddToCart(d.dishId)}
-                                      className="shrink-0 rounded-lg bg-[#EA580C] px-2 py-1 text-[10px] font-bold text-white disabled:bg-[#E7E5E4] disabled:text-[#78716C]"
-                                    >
-                                      {d.safeForUser ? "ADD" : "Blocked"}
-                                    </button>
+                                      {renderChatQtyControl(d.dishId, {
+                                        disabled: !d.safeForUser,
+                                        blockedLabel: "Blocked",
+                                        variant: "solid",
+                                      })}
                                   </div>
                                 ))}
                             </div>
@@ -2498,7 +2581,6 @@ export function GenieCoPilot({
                                   })
                                     .slice(0, 3)
                                     .map(({ dish, explanation }) => {
-                                      const added = cartDishIds.has(dish.id);
                                       const est = estimateDishNutrition(dish);
                                       const withinKcal =
                                         caloriesRemaining &&
@@ -2537,28 +2619,9 @@ export function GenieCoPilot({
                                               ₹{dish.price}
                                             </p>
                                           </div>
-                                          <button
-                                            type="button"
-                                            disabled={busyDishId === dish.id}
-                                            onClick={() =>
-                                              void onAddToCart(dish.id)
-                                            }
-                                            className={`shrink-0 rounded-xl border px-3 py-1.5 text-[11px] font-bold transition active:scale-95 ${
-                                              added
-                                                ? "border-[#15803D] bg-[#15803D] text-white"
-                                                : "border-[#EA580C]/40 bg-white text-[#EA580C] hover:bg-[#EA580C] hover:text-white"
-                                            }`}
-                                          >
-                                            {added ? (
-                                              <span className="inline-flex items-center gap-0.5">
-                                                <Check className="h-3 w-3" /> Added
-                                              </span>
-                                            ) : (
-                                              <span className="inline-flex items-center gap-0.5">
-                                                <Plus className="h-3 w-3" /> ADD
-                                              </span>
-                                            )}
-                                          </button>
+                                          {renderChatQtyControl(dish.id, {
+                                            variant: "outline",
+                                          })}
                                         </div>
                                       );
                                     })}
@@ -2856,14 +2919,10 @@ export function GenieCoPilot({
                                               ~{d.estimate.kcalMin}–{d.estimate.kcalMax} kcal · {d.estimate.proteinGramsMin}–{d.estimate.proteinGramsMax}g protein
                                             </p>
                                           </div>
-                                          <button
-                                            type="button"
-                                            disabled={busyDishId === d.dishId}
-                                            onClick={() => void onAddToCart(d.dishId)}
-                                            className="mt-2 w-full rounded-lg border border-[#EA580C] py-1 text-[10px] font-bold text-[#EA580C] hover:bg-[#EA580C] hover:text-white"
-                                          >
-                                            + ADD
-                                          </button>
+                                          {renderChatQtyControl(d.dishId, {
+                                            fullWidth: true,
+                                            variant: "outline",
+                                          })}
                                         </div>
                                       ))}
                                     </div>
@@ -2940,14 +2999,9 @@ export function GenieCoPilot({
                                               {s.proteinLabel ? ` · ${s.proteinLabel}` : ""}
                                             </p>
                                           </div>
-                                          <button
-                                            type="button"
-                                            disabled={busyDishId === s.dishId}
-                                            onClick={() => void onAddToCart(s.dishId)}
-                                            className="shrink-0 rounded-lg bg-[#EA580C] px-2.5 py-1 text-[10px] font-bold text-white"
-                                          >
-                                            ADD
-                                          </button>
+                                          {renderChatQtyControl(s.dishId, {
+                                            variant: "solid",
+                                          })}
                                         </div>
                                       ))}
                                     </div>

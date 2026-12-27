@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAuthenticatedUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 import {
   addToCart,
   clearCart,
@@ -9,6 +10,11 @@ import {
 } from "@/lib/commerce";
 
 import { SelectedOptionInputSchema } from "@/lib/dish-variants";
+
+const setCartQtySchema = z.object({
+  dishId: z.string().trim().min(1),
+  quantity: z.coerce.number().int().min(0).max(20),
+});
 
 const addToCartSchema = z.object({
   dishId: z.string().trim().min(1),
@@ -70,6 +76,98 @@ export async function POST(req: NextRequest) {
     console.error("POST /api/commerce/cart failed:", err);
     return NextResponse.json(
       { error: "INTERNAL_ERROR", message: "Failed to update cart." },
+      { status: 500 },
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  const auth = await requireAuthenticatedUser(req);
+  if ("response" in auth) return auth.response;
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json(
+      { error: "INVALID_JSON", message: "Request body must be valid JSON." },
+      { status: 400 },
+    );
+  }
+
+  const parsed = setCartQtySchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        error: "VALIDATION_ERROR",
+        message: "Invalid cart quantity payload.",
+        details: parsed.error.flatten(),
+      },
+      { status: 400 },
+    );
+  }
+
+  try {
+    const cartRow = await prisma.cart.findUnique({
+      where: { userId: auth.user.id },
+      include: { items: true },
+    });
+    if (!cartRow) {
+      if (parsed.data.quantity > 0) {
+        const updated = await addToCart(auth.user, {
+          dishId: parsed.data.dishId,
+          quantity: parsed.data.quantity,
+        });
+        return NextResponse.json(updated);
+      }
+      return NextResponse.json(await viewCart(auth.user));
+    }
+
+    const matching = cartRow.items.filter((i) => i.dishId === parsed.data.dishId);
+    if (matching.length === 0) {
+      if (parsed.data.quantity > 0) {
+        const updated = await addToCart(auth.user, {
+          dishId: parsed.data.dishId,
+          quantity: parsed.data.quantity,
+        });
+        return NextResponse.json(updated);
+      }
+      return NextResponse.json(await viewCart(auth.user));
+    }
+
+    if (parsed.data.quantity === 0) {
+      await prisma.cartItem.deleteMany({
+        where: { cartId: cartRow.id, dishId: parsed.data.dishId },
+      });
+      const remaining = await prisma.cartItem.count({
+        where: { cartId: cartRow.id },
+      });
+      if (remaining === 0) {
+        await prisma.cart.update({
+          where: { id: cartRow.id },
+          data: { restaurantId: null },
+        });
+      }
+    } else {
+      await prisma.cartItem.update({
+        where: { id: matching[0].id },
+        data: { quantity: parsed.data.quantity },
+      });
+      if (matching.length > 1) {
+        await prisma.cartItem.deleteMany({
+          where: { id: { in: matching.slice(1).map((m) => m.id) } },
+        });
+      }
+    }
+
+    return NextResponse.json(await viewCart(auth.user));
+  } catch (err) {
+    if (err instanceof CommerceError) {
+      return NextResponse.json(err.toJSON(), { status: err.status });
+    }
+    console.error("PATCH /api/commerce/cart failed:", err);
+    return NextResponse.json(
+      { error: "INTERNAL_ERROR", message: "Failed to update item quantity." },
       { status: 500 },
     );
   }

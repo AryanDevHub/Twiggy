@@ -8,7 +8,9 @@ import {
   CheckCircle2,
   Clock,
   Lock,
+  Minus,
   Package,
+  Plus,
   ShieldCheck,
   ShoppingBag,
   Trash2,
@@ -32,6 +34,7 @@ interface CartDrawerProps {
   busy: boolean;
   onClose: () => void;
   onAddQuantity: (dishId: string, quantity: number) => Promise<void>;
+  onSetDishQty?: (dishId: string, quantity: number) => Promise<void>;
   onClearCart: () => Promise<void>;
   onPreviewOrder: (deliveryAddress: string) => Promise<void>;
   onPlaceOrder: (
@@ -72,6 +75,7 @@ export function CartDrawer({
   busy,
   onClose,
   onAddQuantity,
+  onSetDishQty,
   onClearCart,
   onPreviewOrder,
   onPlaceOrder,
@@ -218,16 +222,35 @@ export function CartDrawer({
                               <span className="font-mono text-sm font-semibold tabular-nums text-[#1C1917]">
                                 ₹{item.lineTotal}
                               </span>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  void onAddQuantity(item.dishId, 1)
-                                }
-                                className="rounded-lg border border-[#15803D]/40 bg-[#FFFFFF] px-2 py-0.5 font-mono text-xs font-bold text-[#15803D] hover:bg-[#15803D] hover:text-[#FFFFFF]"
-                              >
-                                +1
-                              </button>
+                              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#15803D] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-xs font-bold text-[#15803D] shadow-xs">
+                                <button
+                                  type="button"
+                                  aria-label={`Decrease quantity of ${item.name}`}
+                                  onClick={() =>
+                                    onSetDishQty
+                                      ? void onSetDishQty(item.dishId, item.quantity - 1)
+                                      : void onAddQuantity(item.dishId, -1)
+                                  }
+                                  className="flex h-5 w-5 items-center justify-center rounded transition hover:bg-[#DCFCE7] active:scale-90"
+                                >
+                                  <Minus className="h-3 w-3" />
+                                </button>
+                                <span className="min-w-[1.5ch] text-center tabular-nums">
+                                  {item.quantity}
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Increase quantity of ${item.name}`}
+                                  onClick={() =>
+                                    onSetDishQty
+                                      ? void onSetDishQty(item.dishId, item.quantity + 1)
+                                      : void onAddQuantity(item.dishId, 1)
+                                  }
+                                  className="flex h-5 w-5 items-center justify-center rounded transition hover:bg-[#DCFCE7] active:scale-90"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                </button>
+                              </div>
                             </div>
                           </li>
                         ))}

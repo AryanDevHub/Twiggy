@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -505,6 +505,7 @@ function LiveRiderMap({
 export default function CheckoutPage() {
   const [groceryCart, setGroceryCart] = useState<GroceryCartDTO | null>(null);
   const [foodCart, setFoodCart] = useState<CartState | null>(null);
+  const foodReqSeqRef = useRef<Map<string, number>>(new Map());
   const [wallet, setWallet] = useState<WalletDTO | null>(null);
 
   const [couponInput, setCouponInput] = useState("");
@@ -622,18 +623,78 @@ export default function CheckoutPage() {
 
   const mutateFoodQty = async (dishId: string, qty: number) => {
     setError(null);
-    const res = await fetch("/api/commerce/cart", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dishId, quantity: Math.max(0, qty) }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data?.message ?? "Failed to update food quantity.");
-      return;
+    const nextQty = Math.max(0, Math.min(20, Math.round(qty)));
+    const seq = (foodReqSeqRef.current.get(dishId) ?? 0) + 1;
+    foodReqSeqRef.current.set(dishId, seq);
+    const prevFood = foodCart;
+    if (prevFood) {
+      const items =
+        nextQty === 0
+          ? prevFood.items.filter((i) => i.dishId !== dishId)
+          : prevFood.items.map((i) =>
+              i.dishId === dishId
+                ? { ...i, quantity: nextQty, lineTotal: nextQty * i.unitPrice }
+                : i,
+            );
+      const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
+      const taxAmount = Math.round(subtotal * 0.05);
+      const deliveryFee = items.length > 0 ? prevFood.deliveryFee || 30 : 0;
+      const optimistic: CartState = {
+        ...prevFood,
+        restaurant: items.length > 0 ? prevFood.restaurant : null,
+        items,
+        subtotal,
+        taxAmount,
+        deliveryFee,
+        totalAmount: subtotal + taxAmount + deliveryFee,
+      };
+      setFoodCart(optimistic);
+      window.dispatchEvent(
+        new CustomEvent("twiggy:commerce-updated", {
+          detail: { source: "food", cart: optimistic },
+        }),
+      );
     }
-    await loadAll(appliedCode);
-    window.dispatchEvent(new CustomEvent("twiggy:commerce-updated"));
+    try {
+      const res = await fetch("/api/commerce/cart", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dishId, quantity: nextQty }),
+      });
+      const data = await res.json();
+      if (foodReqSeqRef.current.get(dishId) !== seq) return;
+      if (!res.ok) {
+        setFoodCart(prevFood);
+        if (prevFood) {
+          window.dispatchEvent(
+            new CustomEvent("twiggy:commerce-updated", {
+              detail: { source: "food", cart: prevFood },
+            }),
+          );
+        }
+        setError(data?.message ?? "Failed to update food quantity.");
+        return;
+      }
+      const updated = data as CartState;
+      setFoodCart(updated);
+      window.dispatchEvent(
+        new CustomEvent("twiggy:commerce-updated", {
+          detail: { source: "food", cart: updated },
+        }),
+      );
+      await loadAll(appliedCode);
+    } catch {
+      if (foodReqSeqRef.current.get(dishId) !== seq) return;
+      setFoodCart(prevFood);
+      if (prevFood) {
+        window.dispatchEvent(
+          new CustomEvent("twiggy:commerce-updated", {
+            detail: { source: "food", cart: prevFood },
+          }),
+        );
+      }
+      setError("Network error while updating quantity. Please try again.");
+    }
   };
 
   const applyCoupon = async (code: string) => {
