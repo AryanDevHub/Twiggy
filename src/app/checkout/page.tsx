@@ -517,6 +517,7 @@ export default function CheckoutPage() {
   const [upiId, setUpiId] = useState("aryan@okicici");
   const [cardLast4, setCardLast4] = useState("4242");
   const [useWallet, setUseWallet] = useState(true);
+  const [includeCutlery, setIncludeCutlery] = useState(false);
 
   const [idempotencyKey, setIdempotencyKey] = useState(
     () => `chk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -532,14 +533,26 @@ export default function CheckoutPage() {
 
   const loadAll = useCallback(async (coupon?: string | null) => {
     const qs = coupon ? `?coupon=${encodeURIComponent(coupon)}` : "";
-    const [gRes, fRes, wRes] = await Promise.all([
-      fetch(`/api/grocery/cart${qs}`, { cache: "no-store" }),
-      fetch("/api/commerce/cart", { cache: "no-store" }),
-      fetch("/api/grocery/wallet", { cache: "no-store" }),
-    ]);
-    if (gRes.ok) setGroceryCart((await gRes.json()) as GroceryCartDTO);
-    if (fRes.ok) setFoodCart((await fRes.json()) as CartState);
-    if (wRes.ok) setWallet((await wRes.json()) as WalletDTO);
+    try {
+      const [gRes, fRes, wRes] = await Promise.all([
+        fetch(`/api/grocery/cart${qs}`, { cache: "no-store" }),
+        fetch("/api/commerce/cart", { cache: "no-store" }),
+        fetch("/api/grocery/wallet", { cache: "no-store" }),
+      ]);
+      if (gRes.ok) {
+        setGroceryCart((await gRes.json()) as GroceryCartDTO);
+      } else {
+        setError("Could not load Genie Grocery cart. Please tap Retry or refresh.");
+      }
+      if (fRes.ok) {
+        setFoodCart((await fRes.json()) as CartState);
+      } else {
+        setError("Could not load restaurant food cart. Please refresh.");
+      }
+      if (wRes.ok) setWallet((await wRes.json()) as WalletDTO);
+    } catch {
+      setError("Network error while loading your carts. Please check your connection.");
+    }
   }, []);
 
   useEffect(() => {
@@ -649,8 +662,22 @@ export default function CheckoutPage() {
   const hasFood = (foodCart?.items.length ?? 0) > 0;
 
   const bill = useMemo(() => {
-    const groceryPayable = hasGrocery ? groceryCart?.payableInr ?? 0 : 0;
+    const foodSubtotal = hasFood ? foodCart?.subtotal ?? 0 : 0;
+    const foodTax = hasFood ? foodCart?.taxAmount ?? 0 : 0;
+    const foodDelivery = hasFood ? foodCart?.deliveryFee ?? 0 : 0;
     const foodTotal = hasFood ? foodCart?.totalAmount ?? 0 : 0;
+
+    const grocerySubtotal = hasGrocery ? groceryCart?.grocerySubtotalInr ?? 0 : 0;
+    const groceryDelivery = hasGrocery ? groceryCart?.deliveryFeeInr ?? 0 : 0;
+    const platformFee = hasGrocery ? groceryCart?.handlingFeeInr ?? 0 : 0;
+    const groceryTax = hasGrocery ? groceryCart?.taxInr ?? 0 : 0;
+    const discountTotal = hasGrocery ? groceryCart?.discountInr ?? 0 : 0;
+    const groceryPayable = hasGrocery ? groceryCart?.payableInr ?? 0 : 0;
+
+    const deliveryTotal = foodDelivery + groceryDelivery;
+    const taxTotal = foodTax + groceryTax;
+    const cutleryFee = 0;
+
     const combinedBeforeWallet = groceryPayable + foodTotal;
     const walletAvail = wallet?.balanceInr ?? 0;
     const walletApplied =
@@ -659,8 +686,19 @@ export default function CheckoutPage() {
         : 0;
     const netPayable = Math.max(0, combinedBeforeWallet - walletApplied);
     return {
-      groceryPayable,
+      foodSubtotal,
+      foodTax,
+      foodDelivery,
       foodTotal,
+      grocerySubtotal,
+      groceryDelivery,
+      platformFee,
+      groceryTax,
+      discountTotal,
+      groceryPayable,
+      deliveryTotal,
+      taxTotal,
+      cutleryFee,
       combinedBeforeWallet,
       walletApplied,
       netPayable,
@@ -729,7 +767,7 @@ export default function CheckoutPage() {
           body: JSON.stringify({
             idempotencyKey,
             deliveryAddress: address,
-            instructions,
+            instructions: `${instructions}${includeCutlery ? " · Include cutlery" : " · No cutlery (eco)"}`,
             paymentMethod: apiPaymentMethod,
             couponCode: groceryCart?.appliedCoupon?.code ?? null,
             useWallet: useWallet || paymentChoice === "WALLET",
@@ -1333,52 +1371,92 @@ export default function CheckoutPage() {
                   </button>
                 </div>
 
-                {/* Final Bill Breakdown */}
-                <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-3 text-xs text-[#57534E]">
-                  {hasFood && (
-                    <div className="flex justify-between">
-                      <span>Restaurant Food Subtotal</span>
+                {/* Final Detailed Bill Breakdown */}
+                <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3 text-xs text-[#57534E]">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#78716C]">
+                    Detailed Bill Summary
+                  </p>
+
+                  {/* Food & Grocery Subtotals */}
+                  <div className="flex justify-between">
+                    <span>Food Subtotal</span>
+                    <span className="tabular-nums text-[#1C1917]">
+                      ₹{bill.foodSubtotal.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Grocery Subtotal</span>
+                    <span className="tabular-nums text-[#1C1917]">
+                      ₹{bill.grocerySubtotal.toFixed(2)}
+                    </span>
+                  </div>
+
+                  {/* Discount / Coupon */}
+                  {bill.discountTotal > 0 ? (
+                    <div className="flex justify-between font-semibold text-[#15803D]">
+                      <span>
+                        Discount {groceryCart?.appliedCoupon?.code ? `(${groceryCart.appliedCoupon.code})` : ""}
+                      </span>
                       <span className="tabular-nums">
-                        ₹{bill.foodTotal.toFixed(2)}
+                        -₹{bill.discountTotal.toFixed(2)}
                       </span>
                     </div>
+                  ) : (
+                    <div className="flex justify-between text-[#78716C]">
+                      <span>Discount / Promo</span>
+                      <span className="tabular-nums">₹0.00</span>
+                    </div>
                   )}
-                  {hasGrocery && (
-                    <>
-                      <div className="flex justify-between">
-                        <span>Grocery Subtotal</span>
-                        <span className="tabular-nums">
-                          ₹{(groceryCart?.grocerySubtotalInr ?? 0).toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Delivery + Handling</span>
-                        <span className="tabular-nums">
-                          ₹
-                          {(
-                            (groceryCart?.deliveryFeeInr ?? 0) +
-                            (groceryCart?.handlingFeeInr ?? 0)
-                          ).toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>GST (5%)</span>
-                        <span className="tabular-nums">
-                          ₹{(groceryCart?.taxInr ?? 0).toFixed(2)}
-                        </span>
-                      </div>
-                      {(groceryCart?.discountInr ?? 0) > 0 && (
-                        <div className="flex justify-between font-semibold text-[#15803D]">
-                          <span>
-                            Coupon ({groceryCart?.appliedCoupon?.code})
-                          </span>
-                          <span className="tabular-nums">
-                            -₹{groceryCart?.discountInr.toFixed(2)}
-                          </span>
-                        </div>
-                      )}
-                    </>
-                  )}
+
+                  {/* Delivery, Platform & Cutlery */}
+                  <div className="flex justify-between">
+                    <span>
+                      Delivery Fee
+                      {hasFood && hasGrocery ? " (Food + Grocery)" : ""}
+                    </span>
+                    <span className="tabular-nums text-[#1C1917]">
+                      ₹{bill.deliveryTotal.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Platform &amp; Handling Fee</span>
+                    <span className="tabular-nums text-[#1C1917]">
+                      {bill.platformFee > 0 ? `₹${bill.platformFee.toFixed(2)}` : "₹0.00 (Waived)"}
+                    </span>
+                  </div>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-[#FAF8F5] px-2 py-1.5">
+                    <span className="inline-flex items-center gap-2 text-[11px] text-[#44403C]">
+                      <input
+                        type="checkbox"
+                        checked={includeCutlery}
+                        onChange={(e) => setIncludeCutlery(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#EA580C]"
+                      />
+                      Cutlery &amp; Packaging{" "}
+                      <span className="text-[#78716C]">
+                        ({includeCutlery ? "Included" : "No cutlery · Eco"})
+                      </span>
+                    </span>
+                    <span className="tabular-nums text-[11px] font-semibold text-[#15803D]">
+                      Free
+                    </span>
+                  </label>
+
+                  {/* Taxes */}
+                  <div className="flex justify-between">
+                    <span>Taxes &amp; GST (5%)</span>
+                    <span className="tabular-nums text-[#1C1917]">
+                      ₹{bill.taxTotal.toFixed(2)}
+                    </span>
+                  </div>
+
+                  {/* Subtotal before wallet */}
+                  <div className="flex justify-between border-t border-dashed border-[var(--border-hairline)] pt-1.5 font-semibold text-[#1C1917]">
+                    <span>Total Bill</span>
+                    <span className="tabular-nums">
+                      ₹{bill.combinedBeforeWallet.toFixed(2)}
+                    </span>
+                  </div>
 
                   {bill.walletApplied > 0 && (
                     <div className="flex justify-between font-semibold text-[#15803D]">
