@@ -12,7 +12,8 @@
     "db:push": "prisma db push",
     "db:seed": "prisma db seed",
     "eval": "tsx scripts/run-evals.ts",
-    "test": "tsx tests/policy.test.ts && tsx tests/intelligence.test.ts && tsx tests/grocery.test.ts && tsx tests/phase1_intelligence.test.ts && tsx tests/phase2_auth_dna.test.ts",
+    "test": "tsx scripts/run-tests.ts",
+    "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit"
   },
   "prisma": {
@@ -33,6 +34,7 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^22.13.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

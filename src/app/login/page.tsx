@@ -11,13 +11,16 @@ import {
   Loader2,
   ShieldCheck,
   Sparkles,
+  Store,
   UserCheck,
 } from "lucide-react";
 
 type AuthMode = "signin" | "signup";
+type AccountPersona = "customer" | "partner";
 
 export default function LoginPage() {
   const router = useRouter();
+  const [persona, setPersona] = useState<AccountPersona>("customer");
   const [mode, setMode] = useState<AuthMode>("signin");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -52,7 +55,11 @@ export default function LoginPage() {
         return;
       }
       window.dispatchEvent(new CustomEvent("twiggy:commerce-updated"));
-      router.push("/");
+      if (persona === "partner") {
+        router.push(mode === "signup" ? "/partner/apply" : "/partner");
+      } else {
+        router.push("/");
+      }
       router.refresh();
     } catch {
       setError("Network error. Please try again.");
@@ -71,7 +78,11 @@ export default function LoginPage() {
         return;
       }
       window.dispatchEvent(new CustomEvent("twiggy:commerce-updated"));
-      router.push("/");
+      if (persona === "partner") {
+        router.push(mode === "signup" ? "/partner/apply" : "/partner");
+      } else {
+        router.push("/");
+      }
       router.refresh();
     } finally {
       setBusy(false);
@@ -89,7 +100,11 @@ export default function LoginPage() {
         return;
       }
       window.dispatchEvent(new CustomEvent("twiggy:commerce-updated"));
-      router.push("/");
+      if (persona === "partner") {
+        router.push(mode === "signup" ? "/partner/apply" : "/partner");
+      } else {
+        router.push("/");
+      }
       router.refresh();
     } catch {
       setError("Network error while starting judge demo.");
@@ -176,12 +191,56 @@ export default function LoginPage() {
         </Link>
 
         <div className="w-full max-w-md rounded-3xl border border-[var(--border-hairline)] bg-white p-7 shadow-sm">
+          {/* Customer vs Restaurant Partner Switcher */}
+          <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] p-1 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => {
+                setPersona("customer");
+                setError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 transition ${
+                persona === "customer"
+                  ? "bg-[#1C1917] text-white shadow-xs"
+                  : "text-[#57534E] hover:text-[#1C1917]"
+              }`}
+            >
+              <UserCheck className="h-3.5 w-3.5" />
+              Customer
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPersona("partner");
+                setError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 transition ${
+                persona === "partner"
+                  ? "bg-[#EA580C] text-white shadow-xs"
+                  : "text-[#57534E] hover:text-[#1C1917]"
+              }`}
+            >
+              <Store className="h-3.5 w-3.5" />
+              Restaurant Partner
+            </button>
+          </div>
+
           <div className="mb-5">
             <h2 className="font-serif text-2xl font-bold tracking-tight">
-              {mode === "signin" ? "Welcome back" : "Create your account"}
+              {persona === "partner"
+                ? mode === "signin"
+                  ? "Partner Console Sign In"
+                  : "Register as a Partner"
+                : mode === "signin"
+                  ? "Welcome back"
+                  : "Create your account"}
             </h2>
             <p className="mt-1 text-xs text-[#78716C]">
-              Sign in to sync your Taste DNA, diet safety profile, and demo wallet.
+              {persona === "partner"
+                ? mode === "signin"
+                  ? "Sign in with your partner account to manage live orders, menus, and earnings."
+                  : "Create your account first, then complete your restaurant onboarding application."
+                : "Sign in to sync your Taste DNA, diet safety profile, and demo wallet."}
             </p>
           </div>
 
@@ -310,18 +369,69 @@ export default function LoginPage() {
 
           <div className="my-5 flex items-center gap-3 text-[11px] text-[#78716C]">
             <div className="h-px flex-1 bg-[var(--border-hairline)]" />
-            <span>or</span>
+            <span>Demo Experiences (No real registration)</span>
             <div className="h-px flex-1 bg-[var(--border-hairline)]" />
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <Link
+              href="/guest/customer"
+              className="flex flex-col items-start gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] px-3.5 py-2.5 text-left transition hover:border-[#EA580C]"
+            >
+              <span className="flex items-center gap-1.5 text-xs font-bold text-[#1C1917]">
+                <UserCheck className="h-3.5 w-3.5 text-[#EA580C]" />
+                Continue as Guest User
+              </span>
+              <span className="text-[10px] text-[#78716C]">
+                Isolated Customer Demo
+              </span>
+            </Link>
+            <Link
+              href="/partner/apply?demo=1"
+              className="flex flex-col items-start gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] px-3.5 py-2.5 text-left transition hover:border-[#7C3AED]"
+            >
+              <span className="flex items-center gap-1.5 text-xs font-bold text-[#1C1917]">
+                <Store className="h-3.5 w-3.5 text-[#7C3AED]" />
+                Continue as Guest Restaurant
+              </span>
+              <span className="text-[10px] text-[#78716C]">
+                Isolated Partner Demo
+              </span>
+            </Link>
           </div>
 
           <button
             type="button"
             disabled={busy}
-            onClick={() => void continueAsGuest()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] py-2.5 text-sm font-semibold text-[#1C1917] transition hover:border-[#EA580C] hover:text-[#EA580C]"
+            onClick={async () => {
+              setBusy(true);
+              setError(null);
+              try {
+                const res = await fetch("/api/partner/demo", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ quickDefault: true }),
+                });
+                if (!res.ok) {
+                  setError("Could not launch restaurant dashboard demo.");
+                  return;
+                }
+                router.push("/partner?demo=1");
+              } catch {
+                setError("Network error while launching restaurant demo.");
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="mt-2.5 flex w-full items-center justify-between rounded-xl border border-[#EA580C]/30 bg-[#FFF7ED] px-3.5 py-2.5 text-left text-xs font-bold text-[#9A3412] transition hover:bg-[#FFEDD5] disabled:opacity-50"
           >
-            <UserCheck className="h-4 w-4" />
-            Continue as Guest
+            <span className="inline-flex items-center gap-1.5">
+              <Store className="h-3.5 w-3.5 text-[#EA580C]" />
+              Explore Restaurant Dashboard (The Urban Tandoor)
+            </span>
+            <span className="text-[10px] font-semibold text-[#EA580C]">
+              Instant Demo →
+            </span>
           </button>
 
           {/* Dedicated Competition Judge Demo Login */}

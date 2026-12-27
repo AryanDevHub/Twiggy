@@ -14,7 +14,9 @@ import {
   markGeminiKeyCooldown,
 } from "@/lib/gemini";
 import { sanitizeDescription, validateDishForUser, validateRestaurantOpen } from "@/lib/policy";
+import { checkDemoRateLimitDb } from "@/lib/partner-auth";
 import { prisma } from "@/lib/prisma";
+import { buildVisionRateLimitKey, extractClientIp } from "@/lib/rate-limit";
 import {
   ALWAYS_ALLERGEN_CAVEAT,
   buildCatalogSearchTerms,
@@ -27,35 +29,9 @@ import {
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-// Lightweight per-instance sliding-window rate limiter (12 uploads / 60s per key).
-// Note: for multi-instance serverless quotas, pair with Redis or Vercel Firewall.
+// Shared PostgreSQL-backed rate limiter (12 uploads / 60s per hashed user/IP key).
 const VISION_RATE_LIMIT_MAX = 12;
 const VISION_RATE_LIMIT_WINDOW_MS = 60_000;
-const visionHits = new Map<string, number[]>();
-
-function checkVisionRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
-  const now = Date.now();
-  const prev = (visionHits.get(key) ?? []).filter(
-    (ts) => now - ts < VISION_RATE_LIMIT_WINDOW_MS,
-  );
-  if (prev.length >= VISION_RATE_LIMIT_MAX) {
-    const retryAfterSec = Math.max(
-      1,
-      Math.ceil((VISION_RATE_LIMIT_WINDOW_MS - (now - prev[0])) / 1000),
-    );
-    visionHits.set(key, prev);
-    return { allowed: false, retryAfterSec };
-  }
-  prev.push(now);
-  visionHits.set(key, prev);
-  if (visionHits.size > 500) {
-    for (const [k, arr] of visionHits.entries()) {
-      const fresh = arr.filter((ts) => now - ts < VISION_RATE_LIMIT_WINDOW_MS);
-      if (fresh.length === 0) visionHits.delete(k);
-    }
-  }
-  return { allowed: true, retryAfterSec: 0 };
-}
 
 interface MatchedCatalogDish {
   dishId: string;
@@ -195,12 +171,16 @@ async function matchCatalogForVision(
 export async function POST(req: NextRequest) {
   const startedAt = Date.now();
 
-  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  const rateKey =
-    req.headers.get("authorization")?.slice(0, 24) ||
-    forwarded ||
-    "anonymous-local";
-  const rl = checkVisionRateLimit(rateKey);
+  const ip = extractClientIp(req);
+  const authHeader = req.headers.get("authorization");
+  const sessionCookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const authIdentity = authHeader?.slice(0, 32) || sessionCookie?.slice(0, 32) || null;
+  const rateKey = buildVisionRateLimitKey(authIdentity, ip);
+  const rl = await checkDemoRateLimitDb(
+    rateKey,
+    VISION_RATE_LIMIT_MAX,
+    VISION_RATE_LIMIT_WINDOW_MS,
+  );
   if (!rl.allowed) {
     return NextResponse.json(
       {

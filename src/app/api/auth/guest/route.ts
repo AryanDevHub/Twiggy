@@ -1,3 +1,4 @@
+import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import {
   generateBearerToken,
@@ -5,29 +6,32 @@ import {
   SESSION_COOKIE_NAME,
 } from "@/lib/auth";
 import { getCityCenter } from "@/lib/city-coords";
+import { DEMO_CUSTOMER_PROFILE } from "@/lib/demo-fixtures";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
 
-export async function POST() {
-  const city = "Bengaluru";
+export async function POST(req: NextRequest) {
+  const isDemoMode = req.nextUrl.searchParams.get("demo") === "1";
+  const city = isDemoMode ? DEMO_CUSTOMER_PROFILE.city : "Bengaluru";
   const center = getCityCenter(city);
   const token = generateBearerToken();
-  const sessionExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7-day guest TTL
+  const ttlMs = isDemoMode ? 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
+  const sessionExpiresAt = new Date(Date.now() + ttlMs);
 
   const user = await prisma.user.create({
     data: {
-      name: "Guest Diner",
+      name: isDemoMode ? DEMO_CUSTOMER_PROFILE.name : "Guest Diner",
       token,
-      diet: "veg",
-      allergens: [],
+      diet: isDemoMode ? DEMO_CUSTOMER_PROFILE.diet : "veg",
+      allergens: isDemoMode ? DEMO_CUSTOMER_PROFILE.allergens : [],
       city,
-      budget: 500,
+      budget: isDemoMode ? DEMO_CUSTOMER_PROFILE.budget : 500,
       lat: center.lat,
       lng: center.lng,
-      fitnessGoal: "balanced",
+      fitnessGoal: isDemoMode ? DEMO_CUSTOMER_PROFILE.fitnessGoal : "balanced",
       isGuest: true,
-      isDemo: false,
+      isDemo: isDemoMode,
       personalizationEnabled: true,
       sessionExpiresAt,
     },
@@ -35,11 +39,7 @@ export async function POST() {
 
   const res = NextResponse.json(
     {
-      user: {
-        ...serializeUserProfile(user),
-        isGuest: true,
-        isDemo: false,
-      },
+      user: serializeUserProfile(user),
       sessionExpiresAt: sessionExpiresAt.toISOString(),
     },
     { status: 201 },

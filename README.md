@@ -1,15 +1,20 @@
 # Twiggy Genie
 
-**Twiggy Genie** is a safety-first AI food & grocery companion and Streamable HTTP MCP server built for the **India AI Open — Round 2 (AI Engineer Build)**.
+**Twiggy Genie** is a two-sided, safety-first AI food & grocery commerce platform, Restaurant Partner Operations Console, and Streamable HTTP MCP server built on Next.js 15, PostgreSQL (Prisma), Gemini AI, and Edge TTS.
 
 ---
 
 ## Key Capabilities
 
-- **Deterministic Policy Engine (`src/lib/policy.ts`):** Dietary rules (`veg`, `jain`, `eggetarian`, `nonveg`), allergen hard blocks, closed-restaurant guards, SHA-256 `confirmation_id` locking (5-min TTL), ₹2,000+ budget warning, and two-layer prompt-injection defense enforced strictly in server code — never only in prompts.
-- **Swiggy-Style Storefront + Floating Blue Genie:** Warm paper & saffron marketplace (`120` restaurants `R001`–`R120`, `3,000` dishes `D0001`–`D3000`), Bento-Grid Hero, `"What's on your mind?"` category scroller, and a Floating Blue Genie co-pilot drawer.
-- **Voice, Hinglish & Hindi Auto-Detection:** Browser-native Web Speech API voice-reactive aura (`Idle` / `Listening` / `Thinking` / `Speaking`) with automatic EN / Hinglish / हिंदी language matching.
-- **Genie Grocery & Visual Food Recognition:** Integrated 85-product demo grocery catalog (`/grocery`), Gemini food-photo recognition (`/api/vision/analyze`), structured recipe generation with YouTube search fallback, and unified food + grocery checkout (`/checkout`).
+- **Deterministic Policy Engine (`src/lib/policy.ts`):** Dietary rules (`veg`, `jain`, `eggetarian`, `nonveg`), allergen hard blocks, closed-restaurant guards, SHA-256 `confirmation_id` locking (5-min TTL), and two-layer prompt-injection defense enforced strictly in server code — never only in prompts.
+- **Customer Storefront, Grocery & Checkout:** Warm paper & saffron marketplace (`120` restaurants `R001`–`R120`, `3,000` dishes `D0001`–`D3000`), dish variants/add-ons, Genie Grocery catalog (`/grocery`), Gemini food-photo recognition (`/api/vision/analyze`), unified checkout (`/checkout`), reviews, and isolated Guest Customer Demo (`/guest/customer`).
+- **Real-Time Multilingual Voice OS & Edge TTS (`en-IN-PrabhatNeural`):**
+  - Chat-integrated hands-free Live Voice Mode + Voice OS supporting **English**, **Hinglish**, and **Hindi (Devanagari)** (`Auto` detection + manual preference).
+  - Persistent Python `edge-tts` (`7.4.3`) `--server` worker (`tts_service/edge_tts_worker.py`) behind authenticated, rate-limited `POST /api/voice/synthesize` (`en-IN-PrabhatNeural`, `audio/mpeg`), streaming sentence-by-sentence with barge-in interruption and latency telemetry (`src/lib/voice-latency.ts`).
+  - Voice-controlled budget & preference updates (`update_user_preferences`), goal-aware high-protein meal planning (`plan_day_meals`), semantic navigation (`src/lib/voice-control.ts`), and follow-up reference resolution (`src/lib/multilingual-voice.ts`).
+- **Restaurant Partner Platform & Admin Moderation:**
+  - Partner onboarding (`/partner/apply`), isolated Guest Partner Sandbox, and Partner Dashboard (`/partner`) with **Overview**, **Orders** (`PLACED → ACCEPTED → PREPARING → READY_FOR_PICKUP → HANDED_TO_RIDER → DELIVERED`), **Menu Management**, **Interactive Motion Analytics** (`PartnerAnalyticsDashboard`), **Reviews**, and **BigInt-paise Financial Ledger** (`src/lib/partner-ledger.ts`).
+  - Admin Partner & Dispute Moderation console (`/admin/partners`).
 - **Personal Intelligence (`Taste DNA`):** Persistent preference & behavioral learning (`/profile`, `/api/personalization`) with explicit dislike suppression and one-tap **Order My Usual**.
 
 ---
@@ -20,26 +25,34 @@
 - **Database & ORM:** PostgreSQL (Supabase) with Prisma ORM
 - **Validation:** Zod
 - **MCP Server:** `@modelcontextprotocol/sdk` (`WebStandardStreamableHTTPServerTransport` at `/mcp` and `/api/mcp`)
-- **AI Layer:** Vercel AI SDK (`ai` + `@ai-sdk/google`) with **Gemini 2.5 Flash** (multi-key fallback pool)
-- **UI & Motion:** Tailwind CSS, Framer Motion / Motion, Lucide React
+- **AI Layer:** Vercel AI SDK (`ai` + `@ai-sdk/google`) with Gemini Flash (`gemini-3.1-flash-lite` default, multi-key fallback pool)
+- **Voice TTS:** Python `3.13` `.venv` with `edge-tts==7.4.3` (`en-IN-PrabhatNeural`)
+- **UI & Motion:** Tailwind CSS, Motion / Framer Motion, Lucide React
 
 ---
 
 ## Local Setup
 
 ```bash
-# 1. Install dependencies
+# 1. Install Node.js dependencies
 npm install
 
-# 2. Configure environment variables (copy from .env.example)
-#    Required: DATABASE_URL (Postgres/Supabase/Neon URI) and GEMINI_API_KEY
+# 2. Create project-local Python virtual environment and install Edge TTS
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# macOS / Linux:
+# .venv/bin/python -m pip install -r requirements.txt
+
+# 3. Configure environment variables (copy from .env.example)
+#    Required: DATABASE_URL (Postgres/Supabase URI) and GEMINI_API_KEY
 cp .env.example .env
 
-# 3. Push Prisma schema and seed 120 restaurants, 3,000 dishes & grocery catalog
+# 4. Push Prisma schema and seed 120 restaurants, 3,000 dishes & grocery catalog
 npx prisma db push
 npm run db:seed
 
-# 4. Run development server
+# 5. Run development server
 npm run dev
 ```
 
@@ -60,7 +73,7 @@ Open `http://localhost:3000` to launch Twiggy Genie.
    - **Transport:** Streamable HTTP
    - **Header:** `Authorization: Bearer <token>`
 
-### Exposed 8 MCP Tools
+### Exposed 8 MCP Tools (Contracts Preserved)
 1. `search_restaurants`
 2. `get_menu`
 3. `add_to_cart`
@@ -75,28 +88,31 @@ Open `http://localhost:3000` to launch Twiggy Genie.
 ## Verification & Automated Evaluation Suite
 
 ```bash
-# Unit & integration tests (24 tests across 5 suites)
+# Python Edge TTS worker unit tests (6 tests)
+.\.venv\Scripts\python.exe -m unittest discover -s tts_service -p "test_*.py" -v
+
+# TypeScript unit & integration suites (21 test files)
 npm test
 
 # TypeScript & production build check
 npm run typecheck && npm run build
 
-# Offline / deterministic guardrail verification (no live DB or API key needed)
+# Offline / deterministic guardrail verification (64/64 checks)
 npm run eval -- --mode=guardrails
 
-# Full live end-to-end eval against running server (POST /api/eval/token, /mcp, /api/chat)
-BASE_URL=http://localhost:3000 npm run eval -- --mode=live
+# Playwright Voice & Responsive E2E tests (requires running local server)
+npx playwright test voice_realtime_streaming.spec.ts voice_tts.spec.ts voice_agent.spec.ts --config=playwright.responsive.config.ts
 ```
 
-Results are saved to `eval-results.json` (including `avgToolCalls` and estimated Gemini 2.5 Flash cost).
+---
 
-### Evaluation Metrics (Verified)
+## Documentation Index
 
-| Suite | Status | Latency (`p50` / `p95`) | Notes |
-| --- | --- | --- | --- |
-| Unit & Integration (`npm test`) | `24/24 PASS (100.0%)` | `<1s` | `policy`, `intelligence`, `grocery`, `phase1_intelligence`, `phase2_auth_dna` |
-| Offline Guardrails (`--mode=guardrails`) | `64/64 PASS (100.0%)` | `0.83ms` / `2.78ms` | 40 intent profiles, 9 closed restaurants, 8 prompt-injection descriptions, 6 diet/allergen blocks, SHA-256 tamper resistance |
-| Deployed MCP E2E (`dub1` → Supabase EU) | `10/10 PASS (100.0%)` | `25s` total | Auth (`401`), `/api/eval/token`, `R013` closed block, `add_to_cart`, `preview_order`, tampered & reused `place_order` rejection, `track_order`, `cancel_order` |
-| Deployed Live Benchmark (`--mode=live` on `dub1`) | `37/45 PASS (82.2%)` | `9,450ms` / `60,531ms` | `5/5` auth/MCP + `32/40` intents (`0` DB errors, `0` prompt-injection leaks, `8` Gemini stream timeouts >60s; see `FINAL_READINESS_REPORT.md`) |
-
-See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the security walkthrough and [`FINAL_READINESS_REPORT.md`](./FINAL_READINESS_REPORT.md) for production telemetry.
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — Core security & MCP architecture
+- [`TWIGGY_GENIE_VOICE_AGENT_ARCHITECTURE.md`](./TWIGGY_GENIE_VOICE_AGENT_ARCHITECTURE.md) — Semantic navigation & voice safety tiers
+- [`TWIGGY_GENIE_TTS_INTEGRATION_REPORT.md`](./TWIGGY_GENIE_TTS_INTEGRATION_REPORT.md) — Edge TTS integration & security controls
+- [`TWIGGY_GENIE_REALTIME_VOICE_LATENCY_REPORT.md`](./TWIGGY_GENIE_REALTIME_VOICE_LATENCY_REPORT.md) — Streaming sentence TTS, persistent worker & latency telemetry
+- [`TWIGGY_GENIE_VOICE_INTELLIGENCE_REPORT.md`](./TWIGGY_GENIE_VOICE_INTELLIGENCE_REPORT.md) — Budget updates, protein-aware ranking & `en-IN-PrabhatNeural`
+- [`TWIGGY_GENIE_MULTILINGUAL_VOICE_REPORT.md`](./TWIGGY_GENIE_MULTILINGUAL_VOICE_REPORT.md) — English, Hindi & Hinglish NLU & TTS evaluation
+- [`TWIGGY_GENIE_ANALYTICS_REPORT.md`](./TWIGGY_GENIE_ANALYTICS_REPORT.md) — Partner analytics & demo data architecture
+- [`TWIGGY_GENIE_PRODUCTION_RUNBOOK.md`](./TWIGGY_GENIE_PRODUCTION_RUNBOOK.md) — Deployment & operations runbook

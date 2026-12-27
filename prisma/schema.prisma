@@ -29,10 +29,59 @@ enum FitnessGoal {
 enum OrderStatus {
   PLACED
   CONFIRMED
+  ACCEPTED
   PREPARING
+  READY_FOR_PICKUP
   OUT_FOR_DELIVERY
+  HANDED_TO_RIDER
   DELIVERED
   CANCELLED
+}
+
+enum PlatformRole {
+  CUSTOMER
+  PLATFORM_ADMIN
+}
+
+enum RestaurantMemberRole {
+  OWNER
+  MANAGER
+  STAFF
+}
+
+enum ApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum FinancialAdjustmentType {
+  REFUND
+  COMMISSION_REVERSAL
+  PLATFORM_ADJUSTMENT
+  PENALTY
+  GOODWILL_CREDIT
+}
+
+enum SettlementStatus {
+  PENDING
+  PAID
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED_REFUND
+  RESOLVED_ADJUSTMENT
+  DISMISSED
+}
+
+enum PaymentIntentStatus {
+  CREATED
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUNDED
 }
 
 model User {
@@ -50,49 +99,76 @@ model User {
   passwordHash  String?             // scrypt salt:hash (never exposed to clients)
   isGuest       Boolean             @default(false)
   isDemo        Boolean             @default(false)
+  platformRoles PlatformRole[]      @default([CUSTOMER])
   personalizationEnabled Boolean    @default(true)
   sessionExpiresAt DateTime?
   createdAt     DateTime            @default(now())
 
-  cart          Cart?
-  confirmations OrderConfirmation[]
-  orders        Order[]
-  groceryCart   GroceryCartItem[]
-  groceryOrders GroceryOrder[]
-  wallet        Wallet?
-  redemptions   CouponRedemption[]
-  preferences   UserPreference[]
-  events        UserEvent[]
+  cart                   Cart?
+  confirmations          OrderConfirmation[]
+  orders                 Order[]
+  groceryCart            GroceryCartItem[]
+  groceryOrders          GroceryOrder[]
+  wallet                 Wallet?
+  redemptions            CouponRedemption[]
+  preferences            UserPreference[]
+  events                 UserEvent[]
+  restaurantMemberships  RestaurantMember[]
+  restaurantApplications RestaurantApplication[]
+  reviews                Review[]
+  demoPartnerSession     DemoPartnerSession?
+  notifications          Notification[]
+  disputesRaised         Dispute[]
+  paymentIntents         PaymentIntent[]
 
   @@index([city])
 }
 
 model Restaurant {
-  id          String  @id // Preserves exact dataset IDs: R001–R120
-  name        String
-  city        String
-  cuisine     String
-  description String
-  lat         Float
-  lng         Float
-  rating      Float
-  openHours   String
-  isOpen      Boolean
-  priceBand   Int
+  id             String  @id // Preserves exact dataset IDs: R001–R120
+  name           String
+  city           String
+  cuisine        String
+  description    String
+  lat            Float
+  lng            Float
+  rating         Float
+  openHours      String
+  isOpen         Boolean
+  priceBand      Int
+  phone          String?
+  address        String?
+  commissionBps         Int       @default(1800) // Historical default 18.00%
+  commissionEffectiveAt DateTime?
+  isSuspended           Boolean   @default(false)
+  suspendedReason       String?
+  isDemo                Boolean   @default(false)
+  isDemoTemplate        Boolean   @default(false)
 
-  dishes      Dish[]
-  carts       Cart[]
-  orders      Order[]
+  dishes               Dish[]
+  carts                Cart[]
+  orders               Order[]
+  members              RestaurantMember[]
+  reviews              Review[]
+  financialSnapshots   OrderFinancialSnapshot[]
+  financialAdjustments FinancialAdjustment[]
+  settlements          Settlement[]
+  demoSessions         DemoPartnerSession[]
+  disputes             Dispute[]
+  commissionLogs       CommissionChangeLog[]
 
   @@index([city])
   @@index([cuisine])
   @@index([isOpen])
+  @@index([isDemo])
 }
 
 model Dish {
   id           String     @id // Preserves exact dataset IDs: D0001–D3000
   restaurantId String
   name         String
+  category     String     @default("Mains")
+  description  String?
   vegType      VegType
   jainFriendly Boolean
   spiceLevel   Int
@@ -101,7 +177,9 @@ model Dish {
   prepMinutes  Int
   rating       Float
   imageUrl     String
-  fitnessTags  String[]   @default([])
+  fitnessTags         String[]   @default([])
+  isAvailable         Boolean    @default(true)
+  customizationGroups Json?
 
   restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
   cartItems    CartItem[]
@@ -110,6 +188,7 @@ model Dish {
   @@index([vegType])
   @@index([jainFriendly])
   @@index([price])
+  @@index([isAvailable])
 }
 
 model Cart {
@@ -129,6 +208,8 @@ model CartItem {
   dishId              String
   quantity            Int      @default(1)
   specialInstructions String?
+  selectedOptions     Json?
+  extraPricePaise     Int      @default(0)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
@@ -163,11 +244,25 @@ model Order {
   deliveryAddress String
   status          OrderStatus @default(PLACED)
   etaMinutes      Int
+  partnerManaged  Boolean     @default(false)
+  acceptedAt      DateTime?
+  preparingAt     DateTime?
+  readyAt         DateTime?
+  handedOverAt    DateTime?
+  deliveredAt     DateTime?
+  cancelledAt     DateTime?
+  rejectionReason String?
+  archivedAt      DateTime?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 
-  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  restaurant      Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  user                 User                    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  restaurant           Restaurant              @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  financialSnapshot    OrderFinancialSnapshot?
+  financialAdjustments FinancialAdjustment[]
+  review               Review?
+  disputes             Dispute[]
+  paymentIntents       PaymentIntent[]
 
   @@index([userId])
   @@index([restaurantId])
@@ -427,4 +522,284 @@ model UserEvent {
 
   @@index([userId, createdAt])
   @@index([userId, eventType])
+}
+
+// ============================================================================
+// Stage 1: Restaurant Partner Platform & Session-Isolated Demo Sandbox
+// ============================================================================
+
+model RestaurantMember {
+  id           String               @id @default(cuid())
+  userId       String
+  restaurantId String
+  role         RestaurantMemberRole
+  isActive     Boolean              @default(true)
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant   Restaurant           @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, restaurantId])
+  @@index([restaurantId])
+  @@index([userId])
+}
+
+model RestaurantApplication {
+  id                   String            @id @default(cuid())
+  applicantUserId      String
+  restaurantName       String
+  ownerName            String
+  phone                String
+  city                 String
+  address              String
+  cuisine              String
+  description          String
+  openHours            String
+  fssaiNumber          String
+  initialMenuJson      Json
+  status               ApplicationStatus @default(PENDING)
+  reviewedById         String?
+  reviewNote           String?
+  approvedRestaurantId String?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  applicant            User              @relation(fields: [applicantUserId], references: [id], onDelete: Cascade)
+
+  @@index([applicantUserId])
+  @@index([status])
+}
+
+model Review {
+  id           String     @id @default(cuid())
+  userId       String
+  restaurantId String
+  orderId      String     @unique
+  rating          Int
+  comment         String
+  ownerReply      String?
+  repliedAt       DateTime?
+  isHidden        Boolean    @default(false)
+  moderatedReason String?
+  createdAt       DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  order        Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, createdAt])
+  @@index([userId])
+}
+
+model OrderFinancialSnapshot {
+  id                      String           @id @default(cuid())
+  orderId                 String           @unique
+  restaurantId            String
+  grossFoodPaise          BigInt
+  restaurantDiscountPaise BigInt           @default(0)
+  platformDiscountPaise   BigInt           @default(0)
+  taxPaise                BigInt           @default(0)
+  commissionBps           Int
+  commissionPaise         BigInt
+  netPayablePaise         BigInt
+  settlementId            String?
+  settlementStatus        SettlementStatus @default(PENDING)
+  createdAt               DateTime         @default(now())
+
+  order                   Order            @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  restaurant              Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  settlement              Settlement?      @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+
+  @@index([restaurantId, createdAt])
+  @@index([settlementId])
+}
+
+model FinancialAdjustment {
+  id              String                  @id @default(cuid())
+  idempotencyKey  String                  @unique
+  orderId         String
+  restaurantId    String
+  type            FinancialAdjustmentType
+  amountPaise     BigInt                  // Signed accounting delta on restaurant net payable
+  commissionDelta BigInt                  @default(0) // Signed delta on platform commission
+  taxDelta        BigInt                  @default(0) // Signed delta on tax liability
+  reason          String
+  createdByUserId String?
+  settlementId    String?
+  createdAt       DateTime                @default(now())
+
+  order           Order                   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  restaurant      Restaurant              @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  settlement      Settlement?             @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+
+  @@index([restaurantId, createdAt])
+  @@index([orderId])
+}
+
+model Settlement {
+  id               String                   @id @default(cuid())
+  restaurantId     String
+  periodStart      DateTime
+  periodEnd        DateTime
+  grossPaise       BigInt
+  commissionPaise  BigInt
+  refundsPaise     BigInt                   @default(0)
+  adjustmentsPaise BigInt                   @default(0)
+  netPayoutPaise   BigInt
+  status           SettlementStatus         @default(PENDING)
+  isSimulated      Boolean                  @default(true)
+  paidAt           DateTime?
+  createdAt        DateTime                 @default(now())
+
+  restaurant       Restaurant               @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  snapshots        OrderFinancialSnapshot[]
+  adjustments      FinancialAdjustment[]
+
+  @@index([restaurantId, status])
+}
+
+model DemoPartnerSession {
+  id                   String     @id @default(cuid())
+  userId               String     @unique
+  templateRestaurantId String
+  customMeta           Json?
+  dishOverrides        Json?
+  ordersState          Json?
+  reviewsState         Json?
+  version              Int        @default(1)
+  expiresAt            DateTime
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+
+  user                 User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  templateRestaurant   Restaurant @relation(fields: [templateRestaurantId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@index([templateRestaurantId])
+}
+
+model RateLimitBucket {
+  key         String   @id
+  windowStart DateTime
+  count       Int      @default(1)
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}
+
+model PlatformSetting {
+  key             String   @id
+  value           Json
+  updatedByUserId String?
+  updatedAt       DateTime @updatedAt
+}
+
+model CommissionChangeLog {
+  id           String     @id @default(cuid())
+  restaurantId String
+  previousBps  Int
+  newBps       Int
+  effectiveAt  DateTime
+  reason       String
+  actorUserId  String
+  createdAt    DateTime   @default(now())
+
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+
+  @@index([restaurantId, createdAt])
+}
+
+model Dispute {
+  id               String        @id @default(cuid())
+  orderId          String
+  restaurantId     String
+  raisedByUserId   String
+  status           DisputeStatus @default(OPEN)
+  reason           String
+  notes            String?
+  resolutionNotes  String?
+  resolvedByUserId String?
+  resolvedAt       DateTime?
+  adjustmentId     String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  order            Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  restaurant       Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Restrict)
+  raisedByUser     User          @relation(fields: [raisedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([restaurantId, status])
+  @@index([orderId])
+  @@index([status, createdAt])
+}
+
+model AdminAuditLog {
+  id          String   @id @default(cuid())
+  actorUserId String
+  action      String
+  targetType  String
+  targetId    String
+  reason      String
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([actorUserId, createdAt])
+  @@index([targetType, targetId])
+  @@index([createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  message   String
+  orderId   String?
+  eventKey  String    @unique
+  metadata  Json?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+}
+
+model PaymentIntent {
+  id                String              @id @default(cuid())
+  orderId           String?
+  groceryOrderId    String?
+  userId            String
+  provider          String              @default("simulated")
+  providerOrderId   String?             @unique
+  providerPaymentId String?
+  amountPaise       BigInt
+  currency          String              @default("INR")
+  status            PaymentIntentStatus @default(CREATED)
+  isSimulated       Boolean             @default(true)
+  idempotencyKey    String              @unique
+  metadata          Json?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  user              User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  order             Order?              @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
+  @@index([orderId])
+}
+
+model PaymentWebhookEvent {
+  id                String   @id @default(cuid())
+  provider          String
+  eventId           String   @unique
+  eventType         String
+  signatureVerified Boolean  @default(false)
+  payloadHash       String
+  processedAt       DateTime @default(now())
+
+  @@index([provider, processedAt])
 }

@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { estimateCartNutrition } from "@/lib/intelligence";
+import { OrderReviewForm } from "@/components/OrderReviewForm";
 import type {
   CartState,
   OrderRecord,
@@ -103,7 +104,7 @@ export function CartDrawer({
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-50 flex justify-end"
+          className="fixed inset-0 z-50 flex justify-end overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-label="Cart and orders drawer"
@@ -471,6 +472,13 @@ export function CartDrawer({
                             >
                               <XCircle className="h-3.5 w-3.5" /> Cancel order
                             </button>
+                          )}
+
+                          {order.status === "DELIVERED" && (
+                            <OrderReviewForm
+                              orderId={order.order_id}
+                              restaurantName={order.restaurant.name}
+                            />
                           )}
                         </div>
                       );

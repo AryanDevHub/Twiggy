@@ -51,6 +51,10 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [busyDishId, setBusyDishId] = useState<string | null>(null);
   const [happySignal, setHappySignal] = useState(0);
+  const isPreAuthRoute =
+    pathname.startsWith("/login") ||
+    pathname.startsWith("/guest") ||
+    pathname.startsWith("/partner/apply");
   const [grocerySummary, setGrocerySummary] = useState<{
     itemCount: number;
     payableInr: number;
@@ -98,9 +102,10 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
   }, [fetchCart, fetchOrders]);
 
   useEffect(() => {
+    if (isPreAuthRoute) return;
     void fetchCart();
     void fetchOrders();
-  }, [pathname, fetchCart, fetchOrders]);
+  }, [pathname, isPreAuthRoute, fetchCart, fetchOrders]);
 
   useEffect(() => {
     const onUpdated = () => {
@@ -158,7 +163,7 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
   return (
     <GlobalGenieContext.Provider value={value}>
       {children}
-      {!pathname.startsWith("/login") && (
+      {!isPreAuthRoute && (
         <GenieCoPilot
           open={genieOpen}
           onOpenChange={setGenieOpen}

@@ -21,6 +21,7 @@ import {
   type FitnessGoal,
   type UserProfile,
 } from "@/types/twiggy";
+import { NotificationBell } from "@/components/NotificationBell";
 
 interface MarketplaceNavbarProps {
   profile: UserProfile | null;
@@ -152,13 +153,13 @@ export function MarketplaceNavbar({
         </div>
 
         {/* Right: Diet & Allergen Pill + Cart Button */}
-        <div className="order-2 flex items-center gap-2.5 md:order-3">
+        <div className="order-2 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2.5 md:order-3">
           {profile && (
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setProfileOpen((v) => !v)}
-                className="flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] px-3 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#1C1917]/25 active:scale-[0.98]"
+                className="flex min-h-[40px] items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] px-2.5 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#1C1917]/25 active:scale-[0.98] sm:gap-2 sm:px-3"
               >
                 <span className={`h-2 w-2 rounded-full ${dietColor}`} />
                 <span className="font-semibold">
@@ -184,7 +185,7 @@ export function MarketplaceNavbar({
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 6, scale: 0.98 }}
                     transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                    className="absolute right-0 mt-2 w-80 rounded-2xl border border-[var(--border-hairline)] bg-[#FFFFFF] p-4 shadow-xl"
+                    className="fixed inset-x-3 top-16 z-50 max-h-[80dvh] overflow-y-auto rounded-2xl border border-[var(--border-hairline)] bg-[#FFFFFF] p-4 shadow-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80"
                   >
                     <div className="mb-3 flex items-center justify-between border-b border-[var(--border-hairline)] pb-2">
                       <span className="text-sm font-semibold text-[#1C1917]">
@@ -371,11 +372,14 @@ export function MarketplaceNavbar({
             <span className="sm:hidden">Profile</span>
           </Link>
 
+          {/* In-app Notifications */}
+          <NotificationBell />
+
           {/* Live Cart Button */}
           <button
             type="button"
             onClick={onOpenCart}
-            className="flex items-center gap-2 rounded-full bg-[#EA580C] px-4 py-2 text-xs font-semibold text-[#FFFFFF] transition-colors hover:bg-[#C2410C] active:scale-[0.98]"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#EA580C] px-3 py-2 text-xs font-semibold text-[#FFFFFF] transition-colors hover:bg-[#C2410C] active:scale-[0.98] sm:gap-2 sm:px-4"
           >
             <ShoppingBag className="h-4 w-4" strokeWidth={2} />
             <span>Cart</span>

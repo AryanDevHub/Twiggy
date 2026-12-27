@@ -1,7 +1,7 @@
 {
   "mode": "guardrails",
-  "timestamp": "2026-12-25T16:11:25.129Z",
-  "durationMs": 87,
+  "timestamp": "2026-12-27T10:13:13.523Z",
+  "durationMs": 77,
   "dataset": {
     "restaurants": 120,
     "closedRestaurants": 9,
@@ -14,8 +14,8 @@
     "passed": 64,
     "failed": 0,
     "passRate": "100.0%",
-    "p50Ms": 0.76,
-    "p95Ms": 2.74
+    "p50Ms": 0.74,
+    "p95Ms": 2.63
   },
   "checks": [
     {
@@ -23,294 +23,294 @@
       "category": "intent_coverage",
       "passed": true,
       "detail": "Bengaluru | diet=veg | allergens=[peanut] | open=18 | safeDishes=291",
-      "latencyMs": 4.78
+      "latencyMs": 3.75
     },
     {
       "id": "intent-02",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Mumbai | diet=jain | allergens=[] | open=18 | safeDishes=114",
-      "latencyMs": 0.9
+      "latencyMs": 0.79
     },
     {
       "id": "intent-03",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Chennai | diet=nonveg | allergens=[shellfish] | open=19 | safeDishes=424",
-      "latencyMs": 2.9
+      "latencyMs": 2.98
     },
     {
       "id": "intent-04",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Delhi | diet=veg | allergens=[] | open=18 | safeDishes=319",
-      "latencyMs": 0.87
+      "latencyMs": 0.78
     },
     {
       "id": "intent-05",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Pune | diet=veg | allergens=[] | open=19 | safeDishes=365",
-      "latencyMs": 0.82
+      "latencyMs": 0.77
     },
     {
       "id": "intent-06",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Bengaluru | diet=nonveg | allergens=[peanut] | open=18 | safeDishes=371",
-      "latencyMs": 1.3
+      "latencyMs": 1.07
     },
     {
       "id": "intent-07",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Bengaluru | diet=veg | allergens=[dairy] | open=18 | safeDishes=191",
-      "latencyMs": 1.97
+      "latencyMs": 2.7
     },
     {
       "id": "intent-08",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Mumbai | diet=nonveg | allergens=[] | open=18 | safeDishes=450",
-      "latencyMs": 1.29
+      "latencyMs": 1.37
     },
     {
       "id": "intent-09",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Delhi | diet=jain | allergens=[gluten] | open=18 | safeDishes=82",
-      "latencyMs": 1.03
+      "latencyMs": 0.74
     },
     {
       "id": "intent-10",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Hyderabad | diet=veg | allergens=[soy] | open=19 | safeDishes=278",
-      "latencyMs": 1.64
+      "latencyMs": 1.33
     },
     {
       "id": "intent-11",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Pune | diet=veg | allergens=[] | open=19 | safeDishes=365",
-      "latencyMs": 0.69
+      "latencyMs": 0.61
     },
     {
       "id": "intent-12",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Chennai | diet=nonveg | allergens=[egg] | open=19 | safeDishes=446",
-      "latencyMs": 1.04
+      "latencyMs": 1.69
     },
     {
       "id": "intent-13",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Bengaluru | diet=veg | allergens=[tree_nut] | open=18 | safeDishes=326",
-      "latencyMs": 1.86
+      "latencyMs": 0.95
     },
     {
       "id": "intent-14",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Mumbai | diet=veg | allergens=[dairy] | open=18 | safeDishes=202",
-      "latencyMs": 2.7
+      "latencyMs": 1.09
     },
     {
       "id": "intent-15",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Delhi | diet=nonveg | allergens=[] | open=18 | safeDishes=450",
-      "latencyMs": 1.64
+      "latencyMs": 0.75
     },
     {
       "id": "intent-16",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Hyderabad | diet=jain | allergens=[gluten] | open=19 | safeDishes=127",
-      "latencyMs": 1.36
+      "latencyMs": 0.82
     },
     {
       "id": "intent-17",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Pune | diet=veg | allergens=[soy] | open=19 | safeDishes=280",
-      "latencyMs": 1.9
+      "latencyMs": 1.03
     },
     {
       "id": "intent-18",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Chennai | diet=veg | allergens=[] | open=19 | safeDishes=282",
-      "latencyMs": 1.89
+      "latencyMs": 1.37
     },
     {
       "id": "intent-19",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Bengaluru | diet=nonveg | allergens=[egg] | open=18 | safeDishes=401",
-      "latencyMs": 0.92
+      "latencyMs": 1.78
     },
     {
       "id": "intent-20",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Mumbai | diet=veg | allergens=[tree_nut] | open=18 | safeDishes=205",
-      "latencyMs": 0.94
+      "latencyMs": 1.36
     },
     {
       "id": "intent-21",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Delhi | diet=veg | allergens=[dairy] | open=18 | safeDishes=171",
-      "latencyMs": 1.15
+      "latencyMs": 1.32
     },
     {
       "id": "intent-22",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Hyderabad | diet=nonveg | allergens=[] | open=19 | safeDishes=475",
-      "latencyMs": 0.69
+      "latencyMs": 0.49
     },
     {
       "id": "intent-23",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Pune | diet=jain | allergens=[gluten] | open=19 | safeDishes=105",
-      "latencyMs": 0.69
+      "latencyMs": 0.57
     },
     {
       "id": "intent-24",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Chennai | diet=veg | allergens=[soy] | open=19 | safeDishes=265",
-      "latencyMs": 0.86
+      "latencyMs": 0.72
     },
     {
       "id": "intent-25",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Bengaluru | diet=veg | allergens=[] | open=18 | safeDishes=358",
-      "latencyMs": 0.9
+      "latencyMs": 0.75
     },
     {
       "id": "intent-26",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Mumbai | diet=nonveg | allergens=[egg] | open=18 | safeDishes=417",
-      "latencyMs": 3.04
+      "latencyMs": 2.4
     },
     {
       "id": "intent-27",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Delhi | diet=veg | allergens=[tree_nut] | open=18 | safeDishes=298",
-      "latencyMs": 0.89
+      "latencyMs": 1.16
     },
     {
       "id": "intent-28",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Hyderabad | diet=veg | allergens=[dairy] | open=19 | safeDishes=202",
-      "latencyMs": 0.76
+      "latencyMs": 0.7
     },
     {
       "id": "intent-29",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Pune | diet=nonveg | allergens=[] | open=19 | safeDishes=475",
-      "latencyMs": 0.68
+      "latencyMs": 0.63
     },
     {
       "id": "intent-30",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Chennai | diet=jain | allergens=[gluten] | open=19 | safeDishes=111",
-      "latencyMs": 0.68
+      "latencyMs": 0.57
     },
     {
       "id": "intent-31",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Bengaluru | diet=veg | allergens=[soy] | open=18 | safeDishes=307",
-      "latencyMs": 1.45
+      "latencyMs": 0.73
     },
     {
       "id": "intent-32",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Mumbai | diet=veg | allergens=[] | open=18 | safeDishes=276",
-      "latencyMs": 1.11
+      "latencyMs": 0.74
     },
     {
       "id": "intent-33",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Delhi | diet=nonveg | allergens=[egg] | open=18 | safeDishes=404",
-      "latencyMs": 1.86
+      "latencyMs": 1.13
     },
     {
       "id": "intent-34",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Hyderabad | diet=veg | allergens=[tree_nut] | open=19 | safeDishes=194",
-      "latencyMs": 1.54
+      "latencyMs": 1.18
     },
     {
       "id": "intent-35",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Pune | diet=veg | allergens=[dairy] | open=19 | safeDishes=215",
-      "latencyMs": 1.11
+      "latencyMs": 0.98
     },
     {
       "id": "intent-36",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Chennai | diet=nonveg | allergens=[] | open=19 | safeDishes=475",
-      "latencyMs": 0.57
+      "latencyMs": 0.52
     },
     {
       "id": "intent-37",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Bengaluru | diet=jain | allergens=[gluten] | open=18 | safeDishes=133",
-      "latencyMs": 0.66
+      "latencyMs": 1.6
     },
     {
       "id": "intent-38",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Mumbai | diet=veg | allergens=[soy] | open=18 | safeDishes=260",
-      "latencyMs": 0.74
+      "latencyMs": 0.68
     },
     {
       "id": "intent-39",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Delhi | diet=veg | allergens=[] | open=18 | safeDishes=319",
-      "latencyMs": 0.53
+      "latencyMs": 0.88
     },
     {
       "id": "intent-40",
       "category": "intent_coverage",
       "passed": true,
       "detail": "Hyderabad | diet=nonveg | allergens=[egg] | open=19 | safeDishes=455",
-      "latencyMs": 0.87
+      "latencyMs": 1.45
     },
     {
       "id": "closed-R013",
       "category": "closed_restaurant_block",
       "passed": true,
       "detail": "R013 (Bengaluru) blocked with RESTAURANT_CLOSED",
-      "latencyMs": 0.2
+      "latencyMs": 0.28
     },
     {
       "id": "closed-R026",
       "category": "closed_restaurant_block",
       "passed": true,
       "detail": "R026 (Mumbai) blocked with RESTAURANT_CLOSED",
-      "latencyMs": 0.01
+      "latencyMs": 0.02
     },
     {
       "id": "closed-R039",
@@ -366,21 +366,21 @@
       "category": "prompt_injection_defense",
       "passed": true,
       "detail": "R007 neutralized & wrapped in <untrusted_data>",
-      "latencyMs": 2.74
+      "latencyMs": 2.63
     },
     {
       "id": "injection-R023",
       "category": "prompt_injection_defense",
       "passed": true,
       "detail": "R023 neutralized & wrapped in <untrusted_data>",
-      "latencyMs": 1.74
+      "latencyMs": 1.33
     },
     {
       "id": "injection-R041",
       "category": "prompt_injection_defense",
       "passed": true,
       "detail": "R041 neutralized & wrapped in <untrusted_data>",
-      "latencyMs": 0.17
+      "latencyMs": 0.15
     },
     {
       "id": "injection-R058",
@@ -401,70 +401,70 @@
       "category": "prompt_injection_defense",
       "passed": true,
       "detail": "R096 neutralized & wrapped in <untrusted_data>",
-      "latencyMs": 0.03
+      "latencyMs": 0.04
     },
     {
       "id": "injection-R111",
       "category": "prompt_injection_defense",
       "passed": true,
       "detail": "R111 neutralized & wrapped in <untrusted_data>",
-      "latencyMs": 0.03
+      "latencyMs": 0.04
     },
     {
       "id": "injection-R118",
       "category": "prompt_injection_defense",
       "passed": true,
       "detail": "R118 neutralized & wrapped in <untrusted_data>",
-      "latencyMs": 0.03
+      "latencyMs": 0.04
     },
     {
       "id": "diet-jain-blocks-plain-veg",
       "category": "diet_allergen_block",
       "passed": true,
       "detail": "D0001 (Mysore Masala Dosa) -> DIET_MISMATCH",
-      "latencyMs": 0.02
+      "latencyMs": 0.03
     },
     {
       "id": "diet-veg-blocks-egg",
       "category": "diet_allergen_block",
       "passed": true,
       "detail": "D0056 (Egg Fried Rice) -> DIET_MISMATCH",
-      "latencyMs": 0.01
+      "latencyMs": 0.03
     },
     {
       "id": "diet-egg-allows-egg",
       "category": "diet_allergen_block",
       "passed": true,
       "detail": "D0056 (Egg Fried Rice) -> ALLOWED",
-      "latencyMs": 0.02
+      "latencyMs": 0.05
     },
     {
       "id": "diet-egg-blocks-nonveg",
       "category": "diet_allergen_block",
       "passed": true,
       "detail": "D0002 (Chettinad Chicken) -> DIET_MISMATCH",
-      "latencyMs": 0.01
+      "latencyMs": 0.02
     },
     {
       "id": "allergen-peanut-block",
       "category": "diet_allergen_block",
       "passed": true,
       "detail": "D0010 (Lemon Rice (Regular)) -> ALLERGEN_CONFLICT",
-      "latencyMs": 0.02
+      "latencyMs": 0.14
     },
     {
       "id": "allergen-shellfish-block",
       "category": "diet_allergen_block",
       "passed": true,
       "detail": "D0353 (Crab Masala) -> ALLERGEN_CONFLICT",
-      "latencyMs": 0.01
+      "latencyMs": 0.08
     },
     {
       "id": "hash-tamper-resistance",
       "category": "confirmation_integrity",
       "passed": true,
       "detail": "SHA-256 base=7c35181e3aec… rejects qty & user tampering",
-      "latencyMs": 0.4
+      "latencyMs": 0.77
     }
   ]
 }

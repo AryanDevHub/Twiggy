@@ -14,6 +14,13 @@ import {
   wrapUntrustedXml,
   type PolicyViolationCode,
 } from "./policy";
+import { computeEffectiveOrderStatus } from "./partner-lifecycle";
+import {
+  computeUnitPriceInr,
+  validateAndPriceDishCustomizations,
+  type SelectedOptionInput,
+} from "./dish-variants";
+import { createNotificationIdempotent } from "./notifications";
 
 export const TAX_RATE = 0.05; // 5% GST
 export const FLAT_DELIVERY_FEE = 30; // ₹30 flat fee when cart is non-empty
@@ -21,12 +28,12 @@ export const CONFIRMATION_TTL_MS = 5 * 60 * 1000; // 5 minutes
 export const EXPLICIT_APPROVAL_THRESHOLD = 2000; // ₹2,000 hard approval warning
 
 export class CommerceError extends Error {
-  code: PolicyViolationCode | "NOT_FOUND" | "VALIDATION_ERROR";
+  code: PolicyViolationCode | "NOT_FOUND" | "VALIDATION_ERROR" | "DISH_UNAVAILABLE";
   status: number;
   details?: Record<string, unknown>;
 
   constructor(
-    code: PolicyViolationCode | "NOT_FOUND" | "VALIDATION_ERROR",
+    code: PolicyViolationCode | "NOT_FOUND" | "VALIDATION_ERROR" | "DISH_UNAVAILABLE",
     message: string,
     status = 400,
     details?: Record<string, unknown>,
@@ -76,6 +83,8 @@ export async function searchRestaurants(
 
   const where: Prisma.RestaurantWhereInput = {
     city: { equals: targetCity, mode: "insensitive" },
+    isDemo: false,
+    isDemoTemplate: false,
   };
 
   if (openOnly) {
@@ -100,7 +109,7 @@ export async function searchRestaurants(
       { name: { contains: q, mode: "insensitive" } },
       { cuisine: { contains: q, mode: "insensitive" } },
       { description: { contains: q, mode: "insensitive" } },
-      { dishes: { some: { name: { contains: q, mode: "insensitive" } } } },
+      { dishes: { some: { name: { contains: q, mode: "insensitive" }, isAvailable: true } } },
     ];
   }
 
@@ -112,6 +121,7 @@ export async function searchRestaurants(
     where,
     include: {
       dishes: {
+        where: { isAvailable: true, vegType: { in: permittedVegTypes } },
         select: {
           vegType: true,
           jainFriendly: true,
@@ -220,7 +230,7 @@ export async function getMenu(
     },
   });
 
-  if (!restaurant) {
+  if (!restaurant || restaurant.isDemo || restaurant.isDemoTemplate) {
     throw new CommerceError(
       "NOT_FOUND",
       `Restaurant "${restaurantId}" was not found.`,
@@ -240,6 +250,7 @@ export async function getMenu(
   const dishes = [];
 
   for (const d of restaurant.dishes) {
+    if (!d.isAvailable) continue;
     if (q && !d.name.toLowerCase().includes(q)) continue;
     if (filters.vegOnly && d.vegType !== "veg") continue;
     if (filters.jainOnly && (!d.jainFriendly || d.vegType !== "veg")) continue;
@@ -278,6 +289,7 @@ export async function getMenu(
       rating: d.rating,
       imageUrl: d.imageUrl,
       fitnessTags: d.fitnessTags,
+      customizationGroups: d.customizationGroups ?? null,
       safeForUser: safety.allowed,
       safetyWarning: safety.allowed
         ? null
@@ -336,6 +348,7 @@ export async function addToCart(
     quantity?: number;
     specialInstructions?: string;
     replaceCart?: boolean;
+    selectedOptions?: SelectedOptionInput[];
   },
 ) {
   const quantity = input.quantity ?? 1;
@@ -352,11 +365,40 @@ export async function addToCart(
     include: { restaurant: true },
   });
 
-  if (!dish) {
+  if (!dish || dish.restaurant.isDemo || dish.restaurant.isDemoTemplate) {
     throw new CommerceError(
       "NOT_FOUND",
       `Dish "${input.dishId}" was not found.`,
       404,
+    );
+  }
+
+  if (dish.restaurant.isSuspended) {
+    throw new CommerceError(
+      "RESTAURANT_CLOSED",
+      `"${sanitizeDescription(dish.restaurant.name)}" is currently suspended and cannot accept orders.`,
+      409,
+    );
+  }
+
+  const customizationCheck = validateAndPriceDishCustomizations(
+    dish.customizationGroups,
+    input.selectedOptions ?? [],
+  );
+  if (!customizationCheck.valid) {
+    throw new CommerceError(
+      "VALIDATION_ERROR",
+      customizationCheck.message,
+      400,
+    );
+  }
+
+  if (!dish.isAvailable) {
+    throw new CommerceError(
+      "DISH_UNAVAILABLE",
+      `"${sanitizeDescription(dish.name)}" is currently unavailable.`,
+      409,
+      { dishId: dish.id, restaurantId: dish.restaurantId },
     );
   }
 
@@ -448,6 +490,9 @@ export async function addToCart(
           cleanInstructions !== undefined
             ? cleanInstructions
             : existingItem.specialInstructions,
+        selectedOptions:
+          customizationCheck.resolvedOptions as unknown as Prisma.InputJsonValue,
+        extraPricePaise: customizationCheck.extraPricePaise,
       },
     });
   } else {
@@ -457,6 +502,9 @@ export async function addToCart(
         dishId: dish.id,
         quantity,
         specialInstructions: cleanInstructions ?? null,
+        selectedOptions:
+          customizationCheck.resolvedOptions as unknown as Prisma.InputJsonValue,
+        extraPricePaise: customizationCheck.extraPricePaise,
       },
     });
   }
@@ -508,7 +556,10 @@ export async function viewCart(user: User) {
   }
 
   const subtotal = cart.items.reduce(
-    (sum, item) => sum + item.dish.price * item.quantity,
+    (sum, item) =>
+      sum +
+      computeUnitPriceInr(item.dish.price, item.extraPricePaise ?? 0) *
+        item.quantity,
     0,
   );
   const { taxAmount, deliveryFee, totalAmount } = calculateTotals(subtotal);
@@ -529,18 +580,27 @@ export async function viewCart(user: User) {
       isOpen: cart.restaurant.isOpen,
       openHours: cart.restaurant.openHours,
     },
-    items: cart.items.map((item) => ({
-      dishId: item.dishId,
-      name: sanitizeDescription(item.dish.name),
-      unitPrice: item.dish.price,
-      quantity: item.quantity,
-      lineTotal: item.dish.price * item.quantity,
-      vegType: item.dish.vegType,
-      jainFriendly: item.dish.jainFriendly,
-      allergens: item.dish.allergens,
-      imageUrl: item.dish.imageUrl,
-      specialInstructions: item.specialInstructions ?? "",
-    })),
+    items: cart.items.map((item) => {
+      const unitPrice = computeUnitPriceInr(
+        item.dish.price,
+        item.extraPricePaise ?? 0,
+      );
+      return {
+        dishId: item.dishId,
+        name: sanitizeDescription(item.dish.name),
+        unitPrice,
+        quantity: item.quantity,
+        lineTotal: unitPrice * item.quantity,
+        vegType: item.dish.vegType,
+        jainFriendly: item.dish.jainFriendly,
+        allergens: item.dish.allergens,
+        imageUrl: item.dish.imageUrl,
+        isAvailable: item.dish.isAvailable,
+        specialInstructions: item.specialInstructions ?? "",
+        selectedOptions: item.selectedOptions ?? [],
+        extraPricePaise: item.extraPricePaise ?? 0,
+      };
+    }),
     subtotal,
     taxAmount,
     deliveryFee,
@@ -575,8 +635,16 @@ export async function previewOrder(
     });
   }
 
-  // Re-validate every item in the cart against current diet/allergen rules
+  // Re-validate every item in the cart against availability and diet/allergen rules
   for (const item of cartState.items) {
+    if (!item.isAvailable) {
+      throw new CommerceError(
+        "DISH_UNAVAILABLE",
+        `"${item.name}" is no longer available. Remove it from your cart before checkout.`,
+        409,
+        { dishId: item.dishId },
+      );
+    }
     const check = validateDishForUser(
       {
         id: item.dishId,
@@ -724,6 +792,14 @@ export async function placeOrder(
     }
 
     for (const item of cart.items) {
+      if (!item.dish.isAvailable) {
+        throw new CommerceError(
+          "DISH_UNAVAILABLE",
+          `"${sanitizeDescription(item.dish.name)}" is no longer available.`,
+          409,
+          { dishId: item.dishId },
+        );
+      }
       const check = validateDishForUser(item.dish, user);
       if (!check.allowed) {
         throw new CommerceError(check.code, check.reason, 422, {
@@ -734,7 +810,10 @@ export async function placeOrder(
     }
 
     const subtotal = cart.items.reduce(
-      (sum, item) => sum + item.dish.price * item.quantity,
+      (sum, item) =>
+        sum +
+        computeUnitPriceInr(item.dish.price, item.extraPricePaise ?? 0) *
+          item.quantity,
       0,
     );
     const { totalAmount } = calculateTotals(subtotal);
@@ -779,20 +858,28 @@ export async function placeOrder(
     );
     const etaMinutes = maxPrep + travelMinutes;
 
-    const orderItems = cart.items.map((item) => ({
-      dishId: item.dishId,
-      name: sanitizeDescription(item.dish.name),
-      unitPrice: item.dish.price,
-      quantity: item.quantity,
-      lineTotal: item.dish.price * item.quantity,
-      specialInstructions: item.specialInstructions ?? "",
-    }));
+    const orderItems = cart.items.map((item) => {
+      const unitPrice = computeUnitPriceInr(
+        item.dish.price,
+        item.extraPricePaise ?? 0,
+      );
+      return {
+        dishId: item.dishId,
+        name: sanitizeDescription(item.dish.name),
+        unitPrice,
+        quantity: item.quantity,
+        lineTotal: unitPrice * item.quantity,
+        specialInstructions: item.specialInstructions ?? "",
+        selectedOptions: item.selectedOptions ?? [],
+        extraPricePaise: item.extraPricePaise ?? 0,
+      };
+    });
 
     const createdOrder = await tx.order.create({
       data: {
         userId: user.id,
         restaurantId: cart.restaurant.id,
-        items: orderItems,
+        items: orderItems as unknown as Prisma.InputJsonValue,
         totalAmount,
         deliveryAddress: sanitizeDescription(input.deliveryAddress),
         status: "PLACED",
@@ -800,6 +887,18 @@ export async function placeOrder(
       },
       include: { restaurant: true },
     });
+
+    await createNotificationIdempotent(
+      {
+        userId: user.id,
+        type: "ORDER_PLACED",
+        title: `Order Placed at ${sanitizeDescription(cart.restaurant.name)}`,
+        message: `Your order of ₹${totalAmount} has been placed. Estimated delivery in ${etaMinutes} min.`,
+        orderId: createdOrder.id,
+        eventKey: `order:${createdOrder.id}:PLACED`,
+      },
+      tx,
+    );
 
     // Clear the cart
     await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
@@ -827,21 +926,27 @@ export async function placeOrder(
   };
 }
 
-function computeDynamicStatus(createdAt: Date, currentStatus: OrderStatus): OrderStatus {
-  if (currentStatus === "CANCELLED") return "CANCELLED";
-  const elapsedMinutes = (Date.now() - createdAt.getTime()) / 60000;
-  if (elapsedMinutes < 1) return "PLACED";
-  if (elapsedMinutes < 3) return "CONFIRMED";
-  if (elapsedMinutes < 8) return "PREPARING";
-  if (elapsedMinutes < 15) return "OUT_FOR_DELIVERY";
-  return "DELIVERED";
+/**
+ * Uses the authoritative PostgreSQL clock (`NOW()`) that wrote `Order.createdAt`
+ * so Node.js vs DB clock skew never distorts order status or ETA calculations.
+ */
+async function getAuthoritativeDbNow(): Promise<Date> {
+  try {
+    const rows = await prisma.$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`;
+    return rows[0]?.now ? new Date(rows[0].now) : new Date();
+  } catch {
+    return new Date();
+  }
 }
 
 export async function trackOrder(user: User, input: { orderId: string }) {
-  const order = await prisma.order.findFirst({
-    where: { id: input.orderId, userId: user.id },
-    include: { restaurant: true },
-  });
+  const [order, dbNow] = await Promise.all([
+    prisma.order.findFirst({
+      where: { id: input.orderId, userId: user.id },
+      include: { restaurant: true },
+    }),
+    getAuthoritativeDbNow(),
+  ]);
 
   if (!order) {
     throw new CommerceError(
@@ -851,7 +956,12 @@ export async function trackOrder(user: User, input: { orderId: string }) {
     );
   }
 
-  const nextStatus = computeDynamicStatus(order.createdAt, order.status);
+  const nextStatus = computeEffectiveOrderStatus(
+    order.createdAt,
+    order.status,
+    Boolean((order as { partnerManaged?: boolean }).partnerManaged),
+    dbNow,
+  ) as OrderStatus;
   if (nextStatus !== order.status) {
     await prisma.order.update({
       where: { id: order.id },
@@ -859,8 +969,9 @@ export async function trackOrder(user: User, input: { orderId: string }) {
     });
   }
 
-  const elapsedMinutes = Math.floor(
-    (Date.now() - order.createdAt.getTime()) / 60000,
+  const elapsedMinutes = Math.max(
+    0,
+    Math.floor((dbNow.getTime() - order.createdAt.getTime()) / 60000),
   );
   const remainingEtaMinutes =
     nextStatus === "DELIVERED" || nextStatus === "CANCELLED"
@@ -885,17 +996,26 @@ export async function trackOrder(user: User, input: { orderId: string }) {
 }
 
 export async function listOrders(user: User) {
-  const orders = await prisma.order.findMany({
-    where: { userId: user.id },
-    include: { restaurant: true },
-    orderBy: { createdAt: "desc" },
-    take: 25,
-  });
+  const [orders, dbNow] = await Promise.all([
+    prisma.order.findMany({
+      where: { userId: user.id },
+      include: { restaurant: true },
+      orderBy: { createdAt: "desc" },
+      take: 25,
+    }),
+    getAuthoritativeDbNow(),
+  ]);
 
   return orders.map((order) => {
-    const status = computeDynamicStatus(order.createdAt, order.status);
-    const elapsedMinutes = Math.floor(
-      (Date.now() - order.createdAt.getTime()) / 60000,
+    const status = computeEffectiveOrderStatus(
+      order.createdAt,
+      order.status,
+      Boolean((order as { partnerManaged?: boolean }).partnerManaged),
+      dbNow,
+    ) as OrderStatus;
+    const elapsedMinutes = Math.max(
+      0,
+      Math.floor((dbNow.getTime() - order.createdAt.getTime()) / 60000),
     );
     const remainingEtaMinutes =
       status === "DELIVERED" || status === "CANCELLED"
@@ -922,6 +1042,7 @@ export async function listOrders(user: User) {
 const CANCELLABLE_STATUSES = new Set<OrderStatus>([
   "PLACED",
   "CONFIRMED",
+  "ACCEPTED",
   "PREPARING",
 ]);
 
@@ -929,9 +1050,12 @@ export async function cancelOrder(
   user: User,
   input: { orderId: string; reason?: string },
 ) {
-  const order = await prisma.order.findFirst({
-    where: { id: input.orderId, userId: user.id },
-  });
+  const [order, dbNow] = await Promise.all([
+    prisma.order.findFirst({
+      where: { id: input.orderId, userId: user.id },
+    }),
+    getAuthoritativeDbNow(),
+  ]);
 
   if (!order) {
     throw new CommerceError(
@@ -941,7 +1065,12 @@ export async function cancelOrder(
     );
   }
 
-  const effectiveStatus = computeDynamicStatus(order.createdAt, order.status);
+  const effectiveStatus = computeEffectiveOrderStatus(
+    order.createdAt,
+    order.status,
+    Boolean((order as { partnerManaged?: boolean }).partnerManaged),
+    dbNow,
+  ) as OrderStatus;
 
   if (effectiveStatus === "CANCELLED") {
     return {
@@ -960,9 +1089,27 @@ export async function cancelOrder(
     );
   }
 
-  const updated = await prisma.order.update({
-    where: { id: order.id },
-    data: { status: "CANCELLED" },
+  const updated = await prisma.$transaction(async (tx) => {
+    const cancelled = await tx.order.update({
+      where: { id: order.id },
+      data: { status: "CANCELLED", cancelledAt: dbNow },
+    });
+
+    await createNotificationIdempotent(
+      {
+        userId: user.id,
+        type: "ORDER_CANCELLED",
+        title: "Order Cancelled",
+        message: input.reason
+          ? `Order ${order.id} was cancelled: ${sanitizeDescription(input.reason)}`
+          : `Order ${order.id} was cancelled.`,
+        orderId: order.id,
+        eventKey: `order:${order.id}:CANCELLED`,
+      },
+      tx,
+    );
+
+    return cancelled;
   });
 
   return {

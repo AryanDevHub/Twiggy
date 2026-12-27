@@ -1,6 +1,18 @@
 {
   "version": 1,
   "skills": {
+    "awesome-design-md": {
+      "source": "rexleimo/aios",
+      "sourceType": "github",
+      "skillPath": "skill-sources/awesome-design-md/SKILL.md",
+      "computedHash": "43be15dcf06784f2bf2e17ab1a6650b87b2d555dbe07fd1ad7aef62e62f3b7d3"
+    },
+    "design-taste-frontend": {
+      "source": "Leonxlnx/taste-skill",
+      "sourceType": "github",
+      "skillPath": "skills/taste-skill/SKILL.md",
+      "computedHash": "1de710a849b303f915aed0f9bde2e8df3d4b48d24c6da51d49a0cdda929da55c"
+    },
     "hairline-adopt": {
       "source": "lucasmarkes/hairline",
       "sourceType": "github",

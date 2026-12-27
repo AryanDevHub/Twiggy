@@ -24,6 +24,7 @@ import { MarketplaceNavbar } from "@/components/MarketplaceNavbar";
 import { MenuModal } from "@/components/MenuModal";
 import { RestaurantCard } from "@/components/RestaurantCard";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
+import { VOICE_CONTROL_EVENT, type VoiceUiAction } from "@/lib/voice-control";
 import type {
   CartState,
   Diet,
@@ -364,22 +365,59 @@ export default function HomePage() {
       void fetchCart();
       void fetchOrders();
     };
+    const onVoiceControl = (event: Event) => {
+      const action = (event as CustomEvent<VoiceUiAction>).detail;
+      if (!action) return;
+      if (action.type === "OPEN_CART") {
+        setCartOpen(true);
+        void fetchCart();
+      } else if (action.type === "OPEN_ORDERS") {
+        setCartOpen(true);
+        void fetchOrders();
+      } else if (action.type === "REFRESH_PROFILE") {
+        void bootstrapSession();
+      } else if (action.type === "CUSTOMER_FILTERS") {
+        if (typeof action.query === "string") {
+          setSearchQuery(action.query);
+        }
+        if (action.vegOnly === true) {
+          setActiveFilter("veg");
+        } else if (action.openOnly === true) {
+          setActiveFilter("open");
+        } else if (action.vegOnly === false && action.openOnly === false) {
+          setActiveFilter("all");
+        }
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    };
     window.addEventListener("twiggy:open-cart", onOpenCart);
     window.addEventListener("twiggy:commerce-updated", onCommerceUpdated);
+    window.addEventListener(VOICE_CONTROL_EVENT, onVoiceControl);
     return () => {
       window.removeEventListener("twiggy:open-cart", onOpenCart);
       window.removeEventListener("twiggy:commerce-updated", onCommerceUpdated);
+      window.removeEventListener(VOICE_CONTROL_EVENT, onVoiceControl);
     };
   }, [fetchCart, fetchOrders]);
 
-  const handleAddToCart = async (dishId: string, quantity = 1) => {
+  const handleAddToCart = async (
+    dishId: string,
+    quantity = 1,
+    selectedOptions?: Array<{ groupId: string; optionId: string }>,
+  ) => {
     setBusyDishId(dishId);
     setWorkspaceBusy(true);
     try {
       const res = await fetch("/api/commerce/cart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dishId, quantity }),
+        body: JSON.stringify({
+          dishId,
+          quantity,
+          ...(selectedOptions && selectedOptions.length > 0
+            ? { selectedOptions }
+            : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -602,6 +640,16 @@ export default function HomePage() {
             className="border-b border-[#B91C1C]/25 bg-[#B91C1C]/10 px-4 py-2 text-center text-xs font-semibold text-[#B91C1C]"
           >
             You appear to be offline. Reconnect to browse live menus or place orders.
+          </div>
+        )}
+
+        {(profile?.isDemo || profile?.isGuest) && (
+          <div
+            role="status"
+            data-testid="demo-mode-banner"
+            className="border-b border-[#EA580C]/25 bg-[#FFF7ED] px-4 py-2 text-center text-xs font-semibold text-[#9A3412]"
+          >
+            DEMO MODE · Isolated {profile.isDemo ? "Customer Demo" : "Guest"} Session — simulated orders &amp; demo wallet only (no real payments).
           </div>
         )}
 

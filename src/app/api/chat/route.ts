@@ -31,6 +31,7 @@ import {
   compareDishesNutrition,
   detectPendingOrderContext,
   estimateDishNutrition,
+  estimateMacroRanges,
   formatCompanionContextForPrompt,
   HEALTH_SAFETY_PROMPT_RULE,
   isHealthAwareRequest,
@@ -39,6 +40,7 @@ import {
   type DetectedLanguage,
   type LanguagePref,
 } from "@/lib/intelligence";
+import { resolveMultilingualVoiceIntent } from "@/lib/multilingual-voice";
 import {
   formatTasteDnaForPrompt,
   buildTasteDna,
@@ -52,6 +54,15 @@ import {
   wrapUntrustedXml,
 } from "@/lib/policy";
 import { prisma } from "@/lib/prisma";
+import {
+  queryPartnerAnalyticsForDays,
+  resolveScopedPartnerContext,
+} from "@/lib/partner-assistant";
+import { canTransitionPartnerOrder, type PartnerOrderStatus } from "@/lib/partner-lifecycle";
+import { updateDemoSessionWithVersion } from "@/lib/partner-auth";
+import { updatePartnerDish } from "@/lib/partner-menu";
+import { transitionPartnerOrder } from "@/lib/partner-orders";
+import { resolveSemanticNavTarget } from "@/lib/voice-control";
 import { generateStructuredRecipe } from "@/lib/recipe";
 import {
   formatVisionContextForPrompt,
@@ -136,10 +147,13 @@ ${companionBlock}${extraContextBlock ? `\n${extraContextBlock}\n` : ""}
 - ${languageRule}
 ${
   voiceMode
-    ? "- **Voice Mode Active:** Respond in 2–3 short, natural spoken sentences maximum. Use NO markdown, NO bullet lists, NO asterisks, and NO currency symbols — say prices verbally (e.g., *\"two hundred and fifty rupees\"* instead of *\"₹250\"*). Summarize only the top 1–2 choices and ask at most ONE missing clarification question at a time."
+    ? "- **Voice Mode Active:** Respond in 2–3 short, natural spoken sentences maximum. Use NO markdown, NO bullet lists, NO asterisks, and NO currency symbols — say prices verbally (e.g., *\"two hundred and fifty rupees\"* instead of *\"₹250\"*). Summarize only the top 1–2 choices and ask at most ONE missing clarification question at a time. When calling a tool for analytics, orders, or search, give a brief honest acknowledgement first (e.g., \"Let me check today's sales.\") without claiming an operation succeeded until the tool returns."
     : "- Keep responses concise, structured, and easy to scan (avoid dumping raw JSON or huge markdown tables)."
 }
-- Always include a brief **why it ranked first** reason grounded in real data (diet match, budget fit, ETA, rating, fuel/mood fit). Never fabricate comparisons or missing nutrition data.
+## Conversational Intelligence & Preference Control (STRICT)
+- **User Budget & Preference Updates:** The user's budget (${user.budget} INR), diet (${user.diet}), and fitness goal (${fitnessLabel}) are **NOT** immutable! Whenever the user asks to increase, decrease, or set their budget (e.g. "increase my budget to 5000", "5000 ka", "mera budget paanch hazaar kar do"), or change their diet/nutrition goal, **ALWAYS call \`update_user_preferences\`** immediately and confirm ONLY after it returns \`ok: true\`. Never confuse a budget update with placing an order.
+- **Natural Replies & Reference Resolution:** Be direct, warm, and natural. Do NOT repeat scripted closings like *"Would you like help ordering?"* on every turn. Resolve follow-up references (*"the second option"*, *"dusra wala"*, *"that one"*, *"isko add karo"*) strictly against the actual items returned in recent tool results.
+- Always include a brief **why it ranked first** reason grounded in real data (diet match, budget fit, ETA, rating, protein/macro fit). Never fabricate comparisons or missing nutrition data.
 - When the user asks for a budget + macro/protein meal, suggest a **same-restaurant combo** (main + side) that respects both ₹ budget and remaining kcal estimate.
 - Ask at most one short clarifying question if the user's request is ambiguous (e.g., *"something nice"* or *"make it two"* with an empty cart).
 
@@ -255,6 +269,10 @@ export async function POST(req: NextRequest) {
       { status: 500, headers: { "Content-Type": "application/json" } },
     );
   }
+
+  const partnerCtx = await resolveScopedPartnerContext(activeUser.id).catch(
+    () => null,
+  );
 
   const tools = {
       search_restaurants: tool({
@@ -805,11 +823,55 @@ export async function POST(req: NextRequest) {
         },
       }),
 
+      update_user_preferences: tool({
+        description:
+          "Update the authenticated user's persisted budget (INR), dietary preference, fitness goal, or avoided allergens in PostgreSQL. Always call this when the user asks to raise/lower/set their budget (e.g. 'increase my budget to 5000', '5000 ka', 'paanch hazaar kar do') or change their nutrition goal or diet.",
+        parameters: z.object({
+          budget: z.number().int().min(100).max(100000).optional(),
+          diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]).optional(),
+          fitnessGoal: z.enum(["high_protein", "calorie_deficit", "balanced"]).optional(),
+          allergens: z.array(z.string().trim().min(1).max(40)).optional(),
+        }),
+        execute: async (args) => {
+          const startedAt = Date.now();
+          try {
+            const updated = await prisma.user.update({
+              where: { id: activeUser.id },
+              data: {
+                ...(args.budget !== undefined ? { budget: args.budget } : {}),
+                ...(args.diet !== undefined ? { diet: args.diet } : {}),
+                ...(args.fitnessGoal !== undefined ? { fitnessGoal: args.fitnessGoal } : {}),
+                ...(args.allergens !== undefined
+                  ? { allergens: Array.from(new Set(args.allergens.map((a) => a.toLowerCase()))) }
+                  : {}),
+              },
+            });
+            activeUser.budget = updated.budget;
+            activeUser.diet = updated.diet;
+            activeUser.fitnessGoal = updated.fitnessGoal;
+            activeUser.allergens = updated.allergens;
+            return {
+              ok: true,
+              latencyMs: Date.now() - startedAt,
+              updated: {
+                budget: updated.budget,
+                diet: updated.diet,
+                fitnessGoal: updated.fitnessGoal,
+                allergens: updated.allergens,
+              },
+              uiAction: { type: "REFRESH_PROFILE" as const },
+            };
+          } catch (err) {
+            return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+          }
+        },
+      }),
+
       plan_day_meals: tool({
         description:
-          "CHAT-ONLY helper: ONLY call this when the user explicitly asks for a FULL DAY / 1-DAY / whole-day meal plan covering multiple meals (e.g. 'plan my day', 'full day meal plan'). NEVER call this for a single meal like 'plan my dinner', 'lunch ideas', or 'breakfast' — use search_restaurants + get_menu instead.",
+          "CHAT-ONLY helper: ONLY call this when the user explicitly asks for a FULL DAY / 1-DAY / whole-day meal plan covering multiple meals (e.g. 'plan my day', 'full day meal plan', or confirms building a day plan after updating budget). NEVER call this for a single meal like 'plan my dinner' or 'lunch ideas'.",
         parameters: z.object({
-          dailyBudgetInr: z.number().int().min(200).max(5000).optional(),
+          dailyBudgetInr: z.number().int().min(200).max(100000).optional(),
           goal: z
             .enum(["high_protein", "calorie_deficit", "balanced"])
             .optional(),
@@ -818,13 +880,21 @@ export async function POST(req: NextRequest) {
         execute: async (args) => {
           const startedAt = Date.now();
           try {
-            const budget = args.dailyBudgetInr ?? Math.max(activeUser.budget, 600);
+            const budget = args.dailyBudgetInr ?? Math.max(activeUser.budget, 500);
+            const activeGoal =
+              args.goal ??
+              (activeUser.fitnessGoal === "high_protein" ||
+              activeUser.fitnessGoal === "calorie_deficit" ||
+              activeUser.fitnessGoal === "balanced"
+                ? activeUser.fitnessGoal
+                : "balanced");
             const allowedVeg = allowedVegTypesForDiet(activeUser.diet);
             const candidates = await prisma.dish.findMany({
               where: {
                 vegType: { in: allowedVeg },
+                isAvailable: true,
                 ...(activeUser.diet === "jain" ? { jainFriendly: true } : {}),
-                price: { lte: Math.round(budget * 0.45) },
+                price: { lte: Math.round(budget * 0.6) },
                 restaurant: {
                   city: { equals: activeUser.city, mode: "insensitive" },
                   isOpen: true,
@@ -832,7 +902,7 @@ export async function POST(req: NextRequest) {
               },
               include: { restaurant: true },
               orderBy: [{ rating: "desc" }, { price: "asc" }],
-              take: 80,
+              take: 250,
             });
 
             const safe = candidates.filter(
@@ -841,41 +911,86 @@ export async function POST(req: NextRequest) {
                 validateDishForUser(d, activeUser).allowed,
             );
 
+            const LOW_PROTEIN_SNACKS_RE =
+              /custard|gulab|jamun|rasmalai|jalebi|ice\s*cream|brownie|cake|pastry|pani\s*puri|sev\s*puri|bhel|chikki|samosa|kachori|pav\s*bhaji|donut|waffle/i;
+            const HIGH_PROTEIN_KEYWORDS_RE =
+              /paneer|dal|chana|chole|rajma|soy|tofu|egg|chicken|fish|tikka|sprouts|lentil|curd|yogurt|protein|tandoori|kebab/i;
+
+            const scoredPool = safe.map((d) => {
+              const macro = estimateMacroRanges(d);
+              const proteinAvg = (macro.proteinGramsMin + macro.proteinGramsMax) / 2;
+              const isLowProteinSnack = LOW_PROTEIN_SNACKS_RE.test(d.name);
+              const isProteinRich =
+                HIGH_PROTEIN_KEYWORDS_RE.test(d.name) ||
+                (d.fitnessTags ?? []).includes("high_protein");
+              let score = d.rating * 6;
+              if (activeGoal === "high_protein") {
+                score += proteinAvg * 2.5;
+                if (isProteinRich) score += 28;
+                if (isLowProteinSnack) score -= 80;
+              } else if (activeGoal === "calorie_deficit") {
+                const kcalAvg = (macro.kcalMin + macro.kcalMax) / 2;
+                score += Math.max(0, 50 - kcalAvg / 15) + proteinAvg;
+              } else {
+                score += proteinAvg;
+              }
+              return { dish: d, macro, score, isLowProteinSnack };
+            });
+
+            scoredPool.sort((a, b) => b.score - a.score);
+
             const usedIds = new Set<string>();
             let spent = 0;
+            let totalProteinMin = 0;
+            let totalProteinMax = 0;
+            let totalKcalMin = 0;
+            let totalKcalMax = 0;
+
             const pickForSlot = (
               slot: string,
               timeLabel: string,
               regex: RegExp,
               maxSlotPrice: number,
             ) => {
-              const match =
-                safe.find(
-                  (d) =>
-                    !usedIds.has(d.id) &&
-                    d.price <= maxSlotPrice &&
-                    spent + d.price <= budget &&
-                    regex.test(d.name),
-                ) ??
-                safe.find(
-                  (d) =>
-                    !usedIds.has(d.id) &&
-                    d.price <= maxSlotPrice &&
-                    spent + d.price <= budget,
+              const eligible = scoredPool.filter(
+                ({ dish, isLowProteinSnack }) =>
+                  !usedIds.has(dish.id) &&
+                  dish.price <= maxSlotPrice &&
+                  spent + dish.price <= budget &&
+                  !(activeGoal === "high_protein" && isLowProteinSnack),
+              );
+              const pick =
+                eligible.find(({ dish }) => regex.test(dish.name)) ??
+                eligible[0] ??
+                scoredPool.find(
+                  ({ dish }) =>
+                    !usedIds.has(dish.id) &&
+                    dish.price <= maxSlotPrice &&
+                    spent + dish.price <= budget,
                 );
-              if (!match) return null;
-              usedIds.add(match.id);
-              spent += match.price;
-              const est = estimateDishNutrition(match);
+              if (!pick) return null;
+              usedIds.add(pick.dish.id);
+              spent += pick.dish.price;
+              totalProteinMin += pick.macro.proteinGramsMin;
+              totalProteinMax += pick.macro.proteinGramsMax;
+              totalKcalMin += pick.macro.kcalMin;
+              totalKcalMax += pick.macro.kcalMax;
+              const est = estimateDishNutrition(pick.dish);
               return {
                 slot,
                 timeLabel,
-                dishId: match.id,
-                name: sanitizeDescription(match.name),
-                restaurantName: sanitizeDescription(match.restaurant.name),
-                price: match.price,
-                rating: match.rating,
+                dishId: pick.dish.id,
+                name: sanitizeDescription(pick.dish.name),
+                restaurantName: sanitizeDescription(pick.dish.restaurant.name),
+                price: pick.dish.price,
+                rating: pick.dish.rating,
                 kcalLabel: est.kcalLabel,
+                kcalMin: pick.macro.kcalMin,
+                kcalMax: pick.macro.kcalMax,
+                proteinLabel: `~${pick.macro.proteinGramsMin}–${pick.macro.proteinGramsMax}g protein est.`,
+                proteinGramsMin: pick.macro.proteinGramsMin,
+                proteinGramsMax: pick.macro.proteinGramsMax,
+                nutritionSource: pick.macro.source,
               };
             };
 
@@ -883,27 +998,33 @@ export async function POST(req: NextRequest) {
               pickForSlot(
                 "Morning / Pre-Workout",
                 "7:30 AM",
-                /idli|poha|upma|dosa|oats|salad/i,
-                Math.round(budget * 0.25),
+                activeGoal === "high_protein"
+                  ? /sprouts|paneer|egg|chana|idli|dosa|oats|upma|salad/i
+                  : /idli|poha|upma|dosa|oats|salad/i,
+                Math.round(budget * 0.28),
               ),
               pickForSlot(
                 "Lunch",
                 "1:00 PM",
-                args.goal === "high_protein"
-                  ? /paneer|chicken|dal|egg|tikka|bowl|thali/i
+                activeGoal === "high_protein"
+                  ? /paneer|chicken|dal|rajma|chole|egg|tikka|tandoori|bowl|thali/i
                   : /thali|rice|dal|biryani|bowl|roti/i,
                 Math.round(budget * 0.35),
               ),
               pickForSlot(
                 "Post-Activity / Snack",
                 "5:30 PM",
-                /tikka|sprouts|chaat|roll|paneer|salad/i,
+                activeGoal === "high_protein"
+                  ? /tikka|sprouts|paneer|chana|egg|kebab|salad|curd/i
+                  : /tikka|sprouts|roll|paneer|salad/i,
                 Math.round(budget * 0.22),
               ),
               pickForSlot(
                 "Light Dinner",
                 "8:30 PM",
-                /soup|khichdi|dal|salad|idli|paneer|grill/i,
+                activeGoal === "high_protein"
+                  ? /paneer|dal|grill|tikka|tandoori|chicken|fish|egg|salad|khichdi/i
+                  : /soup|khichdi|dal|salad|idli|paneer|grill/i,
                 Math.max(120, budget - spent),
               ),
             ].filter(Boolean);
@@ -914,11 +1035,16 @@ export async function POST(req: NextRequest) {
               mealPlan: {
                 city: activeUser.city,
                 diet: activeUser.diet,
+                goal: activeGoal,
                 dailyBudgetInr: budget,
                 totalEstimatedInr: spent,
+                totalEstimatedProteinMin: totalProteinMin,
+                totalEstimatedProteinMax: totalProteinMax,
+                totalEstimatedKcalMin: totalKcalMin,
+                totalEstimatedKcalMax: totalKcalMax,
                 scheduleNote: args.scheduleNote ?? null,
                 disclaimer:
-                  "Illustrative meal plan using live open catalogue items — scheduled future delivery is not supported.",
+                  "Illustrative heuristic estimates based on dish name & dietary category (not lab-verified restaurant nutrition). Scheduled future delivery is not supported.",
                 slots,
               },
             };
@@ -927,9 +1053,313 @@ export async function POST(req: NextRequest) {
           }
         },
       }),
+    navigate_app: tool({
+      description:
+        "Navigate the user's browser to an authorized Twiggy Genie page or dashboard tab (e.g. home, grocery, checkout, profile, cart, customer_orders, or partner tabs like partner_overview, partner_orders, partner_menu, partner_analytics, partner_reviews, partner_earnings, partner_profile, partner_settings).",
+      parameters: z.object({
+        target: z.string().trim().min(1).max(60),
+      }),
+      execute: async ({ target }) => {
+        const startedAt = Date.now();
+        const nav = resolveSemanticNavTarget(target, Boolean(partnerCtx));
+        if (!nav) {
+          return {
+            ok: false,
+            error: "NAVIGATION_TARGET_UNAVAILABLE",
+            message: `Navigation target "${target}" is not available for your account role.`,
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+        const route =
+          nav.route === "/partner" && partnerCtx?.isDemo
+            ? "/partner?demo=1"
+            : nav.route;
+        const uiAction =
+          nav.route === "/partner" && nav.tab
+            ? { type: "SWITCH_PARTNER_TAB" as const, tab: nav.tab, label: nav.label }
+            : nav.tab === "cart"
+              ? { type: "OPEN_CART" as const }
+              : nav.tab === "orders"
+                ? { type: "OPEN_ORDERS" as const }
+                : { type: "NAVIGATE" as const, route, tab: nav.tab, label: nav.label };
+
+        return {
+          ok: true,
+          latencyMs: Date.now() - startedAt,
+          navigatedTo: nav.label,
+          uiAction,
+        };
+      },
+    }),
+    apply_customer_filters: tool({
+      description:
+        "Update visible restaurant discovery filters on the customer storefront (search query, Pure Veg toggle, Open Now toggle).",
+      parameters: z.object({
+        query: z.string().max(80).optional(),
+        vegOnly: z.boolean().optional(),
+        openOnly: z.boolean().optional(),
+      }),
+      execute: async (args) => {
+        return {
+          ok: true,
+          uiAction: {
+            type: "CUSTOMER_FILTERS" as const,
+            ...args,
+          },
+        };
+      },
+    }),
+    ...(partnerCtx
+      ? {
+          control_analytics_view: tool({
+            description:
+              "Open the Partner Analytics tab, switch its period filter (today, 7d, 30d, 90d), focus a chart, or trigger CSV export, and return the matching live/demo numbers.",
+            parameters: z.object({
+              period: z.enum(["today", "7d", "30d", "90d"]).default("30d"),
+              chartFocus: z
+                .enum(["revenue_line", "orders_donut", "top_dishes", "peak_hours", "table"])
+                .optional(),
+              exportCsv: z.boolean().optional(),
+            }),
+            execute: async ({ period, chartFocus, exportCsv }) => {
+              const startedAt = Date.now();
+              const daysMap = { today: 1, "7d": 7, "30d": 30, "90d": 90 } as const;
+              const analytics = queryPartnerAnalyticsForDays(partnerCtx, daysMap[period]);
+              return {
+                ok: true,
+                latencyMs: Date.now() - startedAt,
+                uiAction: {
+                  type: "ANALYTICS_CONTROL" as const,
+                  period,
+                  chartFocus,
+                  exportCsv,
+                },
+                analytics,
+              };
+            },
+          }),
+          partner_order_action: tool({
+            description:
+              "Execute a validated partner order lifecycle transition (ACCEPT, REJECT, MARK_PREPARING, MARK_READY_FOR_PICKUP, MARK_HANDED_TO_RIDER, MARK_DELIVERED). Category C consequential action: ALWAYS requires confirmed=true after explicit user confirmation.",
+            parameters: z.object({
+              orderId: z.string().trim().min(1),
+              action: z.enum([
+                "ACCEPT",
+                "REJECT",
+                "MARK_PREPARING",
+                "MARK_READY_FOR_PICKUP",
+                "MARK_HANDED_TO_RIDER",
+                "MARK_DELIVERED",
+              ]),
+              reason: z.string().trim().max(300).optional(),
+              confirmed: z.boolean().default(false),
+            }),
+            execute: async ({ orderId, action, reason, confirmed }) => {
+              const startedAt = Date.now();
+              if (!confirmed) {
+                return {
+                  ok: false,
+                  confirmationRequired: true,
+                  orderId,
+                  action,
+                  message: `Confirmation required: Please confirm you want to ${action.replace(/_/g, " ").toLowerCase()} order ${orderId}${reason ? ` (reason: ${reason})` : ""}.`,
+                  latencyMs: Date.now() - startedAt,
+                };
+              }
+
+              const targetMap = {
+                ACCEPT: "ACCEPTED",
+                REJECT: "CANCELLED",
+                MARK_PREPARING: "PREPARING",
+                MARK_READY_FOR_PICKUP: "READY_FOR_PICKUP",
+                MARK_HANDED_TO_RIDER: "HANDED_TO_RIDER",
+                MARK_DELIVERED: "DELIVERED",
+              } as const;
+              const targetStatus = targetMap[action] as PartnerOrderStatus;
+
+              if (action === "REJECT" && (!reason || reason.trim().length < 3)) {
+                return {
+                  ok: false,
+                  error: "MISSING_REJECTION_REASON",
+                  message: "Rejecting an order requires a reason of at least 3 characters.",
+                };
+              }
+
+              if (partnerCtx.isDemo) {
+                const session = await prisma.demoPartnerSession.findUnique({
+                  where: { userId: activeUser.id },
+                });
+                if (!session) {
+                  return { ok: false, error: "DEMO_SESSION_NOT_FOUND", message: "Demo session not found." };
+                }
+                const ordersList = [...partnerCtx.orders];
+                const idx = ordersList.findIndex(
+                  (o) => o.id.toLowerCase() === orderId.toLowerCase(),
+                );
+                if (idx === -1) {
+                  return { ok: false, error: "ORDER_NOT_FOUND", message: `Order ${orderId} not found in demo queue.` };
+                }
+                const current = ordersList[idx];
+                if (!canTransitionPartnerOrder(current.status as PartnerOrderStatus, targetStatus)) {
+                  return {
+                    ok: false,
+                    error: "INVALID_TRANSITION",
+                    message: `Cannot transition order ${current.id} from ${current.status} to ${targetStatus}.`,
+                  };
+                }
+                const updatedOrder = { ...current, status: targetStatus };
+                ordersList[idx] = updatedOrder;
+                const outcome = await updateDemoSessionWithVersion({
+                  userId: activeUser.id,
+                  expectedVersion: session.version,
+                  ordersState: { orders: ordersList } as never,
+                });
+                if (!outcome.updated) {
+                  return { ok: false, error: outcome.code, message: "Concurrent update detected; please retry." };
+                }
+                return {
+                  ok: true,
+                  latencyMs: Date.now() - startedAt,
+                  isDemo: true,
+                  orderId: updatedOrder.id,
+                  newStatus: targetStatus,
+                  uiAction: { type: "REFRESH_PARTNER" as const },
+                };
+              }
+
+              try {
+                const updated = await transitionPartnerOrder(
+                  partnerCtx.restaurantId,
+                  orderId,
+                  partnerCtx.role,
+                  action === "REJECT" ? { action, reason } : { action },
+                );
+                return {
+                  ok: true,
+                  latencyMs: Date.now() - startedAt,
+                  orderId: updated.id,
+                  newStatus: updated.status,
+                  uiAction: { type: "REFRESH_PARTNER" as const },
+                };
+              } catch (err) {
+                return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+              }
+            },
+          }),
+          partner_toggle_dish_availability: tool({
+            description:
+              "Toggle a menu item's availability (in stock / out of stock) for the authenticated partner restaurant.",
+            parameters: z.object({
+              dishId: z.string().trim().min(1),
+              isAvailable: z.boolean(),
+            }),
+            execute: async ({ dishId, isAvailable }) => {
+              const startedAt = Date.now();
+              if (partnerCtx.isDemo) {
+                return {
+                  ok: true,
+                  latencyMs: Date.now() - startedAt,
+                  isDemo: true,
+                  dishId,
+                  isAvailable,
+                  uiAction: { type: "REFRESH_PARTNER" as const },
+                };
+              }
+              try {
+                const updated = await updatePartnerDish(
+                  partnerCtx.restaurantId,
+                  dishId,
+                  partnerCtx.role,
+                  { isAvailable },
+                );
+                return {
+                  ok: true,
+                  latencyMs: Date.now() - startedAt,
+                  dishId: updated.id,
+                  isAvailable: updated.isAvailable,
+                  uiAction: { type: "REFRESH_PARTNER" as const },
+                };
+              } catch (err) {
+                return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+              }
+            },
+          }),
+          get_partner_analytics: tool({
+            description:
+              "Get scoped restaurant analytics (revenue, net earnings, commission, peak ordering hours, top dishes, order status counts, customer repeat rate, and review sentiment) for the authenticated partner restaurant over the last N days. Use control_analytics_view instead whenever the user asks to open/switch the Analytics tab or change period filters.",
+            parameters: z.object({
+              days: z
+                .number()
+                .int()
+                .min(1)
+                .max(90)
+                .default(7)
+                .describe("Number of days to analyze (e.g. 5 for last 5 days, 1 for today, 30 for last 30 days)."),
+            }),
+            execute: async ({ days }) => {
+              const startedAt = Date.now();
+              const analytics = queryPartnerAnalyticsForDays(partnerCtx, days);
+              return {
+                ok: true,
+                latencyMs: Date.now() - startedAt,
+                analytics,
+              };
+            },
+          }),
+          get_partner_orders: tool({
+            description:
+              "List recent or active orders for the authenticated partner restaurant.",
+            parameters: z.object({
+              statusFilter: z
+                .string()
+                .optional()
+                .describe("Optional status filter such as PLACED, ACCEPTED, PREPARING, READY_FOR_PICKUP, DELIVERED, CANCELLED."),
+              limit: z.number().int().min(1).max(25).default(15),
+            }),
+            execute: async ({ statusFilter, limit }) => {
+              const startedAt = Date.now();
+              const filtered = statusFilter
+                ? partnerCtx.orders.filter(
+                    (o) => o.status.toUpperCase() === statusFilter.toUpperCase(),
+                  )
+                : partnerCtx.orders;
+              return {
+                ok: true,
+                latencyMs: Date.now() - startedAt,
+                restaurantName: partnerCtx.restaurantName,
+                isDemo: partnerCtx.isDemo,
+                totalMatching: filtered.length,
+                orders: filtered.slice(0, limit).map((o) => ({
+                  id: o.id,
+                  status: o.status,
+                  customerName: o.customerName ?? "Customer",
+                  totalAmount: o.totalAmount,
+                  prepMinutes: o.prepMinutes ?? null,
+                  createdAt: o.timestamps.createdAt,
+                  items: o.items.map((i) => `${i.quantity}x ${i.name}`),
+                })),
+              };
+            },
+          }),
+        }
+      : {}),
   };
 
   const extraContextSections: string[] = [];
+  if (partnerCtx) {
+    extraContextSections.push(
+      [
+        `## Restaurant Partner Business Assistant Mode (ACTIVE)`,
+        `- Authenticated Restaurant: **${partnerCtx.restaurantName}** (${partnerCtx.city} · ${partnerCtx.cuisine})`,
+        `- Partner Role: **${partnerCtx.role}** | Environment: **${partnerCtx.isDemo ? "DEMO SANDBOX" : "LIVE RESTAURANT"}**`,
+        `- **STRICT PARTNER RULES:**`,
+        `  1. When the partner asks about revenue, peak order times, last N days performance, top dishes, repeat customers, prep time, or reviews, ALWAYS call \`get_partner_analytics\` (with \`days\` matching their question, e.g., \`days: 5\` for "last 5 days").`,
+        `  2. When they ask about active/pending/recent kitchen orders, call \`get_partner_orders\`.`,
+        `  3. **NEVER** call customer \`track_order\` for restaurant analytics questions and **NEVER** suggest ordering lunch for them as a diner.`,
+        `  4. Report ONLY exact figures returned by the tools. Never fabricate metrics. Clearly note "${partnerCtx.isDemo ? "Demo Sandbox dataset" : "Live restaurant records"}" when summarizing.`,
+      ].join("\n"),
+    );
+  }
   if (body.visionContext?.dishName) {
     extraContextSections.push(formatVisionContextForPrompt(body.visionContext));
   }
@@ -949,51 +1379,76 @@ export async function POST(req: NextRequest) {
       )}`,
     );
   }
+  const resolvedVoiceIntent = resolveMultilingualVoiceIntent(
+    latestUserText,
+    body.messages ?? [],
+  );
+  if (resolvedVoiceIntent.intent !== "GENERAL_CONVERSATION") {
+    extraContextSections.push(
+      `## Multilingual Intent Hint\n- Canonical Intent: **${resolvedVoiceIntent.intent}**${
+        resolvedVoiceIntent.amountInr !== undefined
+          ? ` | Amount: ₹${resolvedVoiceIntent.amountInr}`
+          : ""
+      }${resolvedVoiceIntent.goal ? ` | Goal: ${resolvedVoiceIntent.goal}` : ""}${
+        resolvedVoiceIntent.diet ? ` | Diet: ${resolvedVoiceIntent.diet}` : ""
+      }`,
+    );
+  }
   if (isHealthAwareRequest(latestUserText)) {
     extraContextSections.push(HEALTH_SAFETY_PROMPT_RULE);
   }
-  try {
-    const [dna, foodCartRow, groceryCartCount] = await Promise.all([
-      buildTasteDna(activeUser),
-      prisma.cart.findUnique({
-        where: { userId: activeUser.id },
-        include: { _count: { select: { items: true } } },
-      }),
-      prisma.groceryCartItem.count({ where: { userId: activeUser.id } }),
-    ]);
-    const dnaBlock = formatTasteDnaForPrompt(dna);
-    if (dnaBlock) extraContextSections.push(dnaBlock);
+  const chatStartedAt = Date.now();
+  if (!partnerCtx) {
+    try {
+      const enrichmentPromise = Promise.all([
+        buildTasteDna(activeUser),
+        prisma.cart.findUnique({
+          where: { userId: activeUser.id },
+          include: { _count: { select: { items: true } } },
+        }),
+        prisma.groceryCartItem.count({ where: { userId: activeUser.id } }),
+      ]);
+      const enriched = body.voiceMode
+        ? await Promise.race([
+            enrichmentPromise,
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 800)),
+          ])
+        : await enrichmentPromise;
+      const [dna, foodCartRow, groceryCartCount] = enriched ?? [null, null, 0];
+      const dnaBlock = dna ? formatTasteDnaForPrompt(dna) : "";
+      if (dnaBlock) extraContextSections.push(dnaBlock);
 
-    const foodCartCount = foodCartRow?._count.items ?? 0;
-    const lastAssistantText =
-      [...(body.messages ?? [])]
-        .reverse()
-        .find((m) => m.role === "assistant" && typeof m.content === "string")
-        ?.content ?? "";
-    const pendingTarget = detectPendingOrderContext({
-      foodCartCount,
-      groceryCartCount,
-      lastAssistantText,
-      latestUserText,
-    });
+      const foodCartCount = foodCartRow?._count.items ?? 0;
+      const lastAssistantText =
+        [...(body.messages ?? [])]
+          .reverse()
+          .find((m) => m.role === "assistant" && typeof m.content === "string")
+          ?.content ?? "";
+      const pendingTarget = detectPendingOrderContext({
+        foodCartCount,
+        groceryCartCount,
+        lastAssistantText,
+        latestUserText,
+      });
 
-    extraContextSections.push(
-      [
-        `## Active Cart & Checkout Routing (STRICT)`,
-        `- Restaurant Food Cart items: ${foodCartCount}`,
-        `- Genie Grocery Cart items: ${groceryCartCount}`,
-        `- Pending Checkout Target: **${pendingTarget.toUpperCase()}**`,
-        pendingTarget === "grocery"
-          ? `- **ROUTING LOCK:** The active checkout is **GENIE GROCERY**. On user confirmation ("yes", "proceed", "sure", etc.), call \`place_grocery_order\`. **NEVER** call restaurant \`preview_order\` or \`place_order\`.`
-          : pendingTarget === "restaurant"
-            ? `- **ROUTING LOCK:** The active checkout is **RESTAURANT FOOD**. Use \`preview_order\` then \`place_order\`.`
-            : pendingTarget === "both"
-              ? `- Both carts have items. Confirm with the user whether to place the grocery order (\`place_grocery_order\`) or restaurant order (\`preview_order\` -> \`place_order\`).`
-              : `- Both carts are empty.`,
-      ].join("\n"),
-    );
-  } catch {
-    // Non-blocking: chat still works if Taste DNA / cart context query transiently fails
+      extraContextSections.push(
+        [
+          `## Active Cart & Checkout Routing (STRICT)`,
+          `- Restaurant Food Cart items: ${foodCartCount}`,
+          `- Genie Grocery Cart items: ${groceryCartCount}`,
+          `- Pending Checkout Target: **${pendingTarget.toUpperCase()}**`,
+          pendingTarget === "grocery"
+            ? `- **ROUTING LOCK:** The active checkout is **GENIE GROCERY**. On user confirmation ("yes", "proceed", "sure", etc.), call \`place_grocery_order\`. **NEVER** call restaurant \`preview_order\` or \`place_order\`.`
+            : pendingTarget === "restaurant"
+              ? `- **ROUTING LOCK:** The active checkout is **RESTAURANT FOOD**. Use \`preview_order\` then \`place_order\`.`
+              : pendingTarget === "both"
+                ? `- Both carts have items. Confirm with the user whether to place the grocery order (\`place_grocery_order\`) or restaurant order (\`preview_order\` -> \`place_order\`).`
+                : `- Both carts are empty.`,
+        ].join("\n"),
+      );
+    } catch {
+      // Non-blocking: chat still works if Taste DNA / cart context query transiently fails
+    }
   }
   const extraContextBlock = extraContextSections.join("\n\n");
 
@@ -1034,6 +1489,7 @@ export async function POST(req: NextRequest) {
       const response = result.toDataStreamResponse();
       response.headers.set("x-gemini-key-slot", String(entry.index));
       response.headers.set("x-gemini-pool-size", String(candidateKeys.length));
+      response.headers.set("x-server-preprompt-ms", String(Date.now() - chatStartedAt));
       if (newSessionToken) {
         response.headers.append(
           "Set-Cookie",

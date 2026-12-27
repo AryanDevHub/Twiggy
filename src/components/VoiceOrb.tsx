@@ -3,47 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Mic, MicOff, Volume2, VolumeX } from "lucide-react";
+import { SINGLE_TTS_VOICE, cleanTextForBrowserSpeech } from "@/lib/tts-constants";
 
 export type VoiceState = "idle" | "listening" | "thinking" | "speaking";
-
-export type VoicePersonaId = "friday" | "jarvis" | "desi_genie";
-
-interface VoicePersona {
-  id: VoicePersonaId;
-  label: string;
-  rate: number;
-  pitch: number;
-  match: (v: SpeechSynthesisVoice) => boolean;
-}
-
-const PERSONAS: VoicePersona[] = [
-  {
-    id: "friday",
-    label: "Friday",
-    rate: 1.06,
-    pitch: 1.08,
-    match: (v) =>
-      /en-(US|IE|GB)/i.test(v.lang) &&
-      /female|samantha|aria|zira|karen/i.test(v.name),
-  },
-  {
-    id: "jarvis",
-    label: "Jarvis",
-    rate: 0.96,
-    pitch: 0.9,
-    match: (v) =>
-      /en-GB/i.test(v.lang) || /daniel|george|oliver|ryan/i.test(v.name),
-  },
-  {
-    id: "desi_genie",
-    label: "Desi Genie",
-    rate: 1.0,
-    pitch: 1.0,
-    match: (v) =>
-      /en-IN|hi-IN/i.test(v.lang) ||
-      /india|heera|ravi|prabhat|neerja/i.test(v.name),
-  },
-];
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -78,12 +40,32 @@ export function VoiceOrb({
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState(false);
-  const [personaId, setPersonaId] = useState<VoicePersonaId>("friday");
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const lastSpokenRef = useRef<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const speechSeqRef = useRef<number>(0);
+
+  const stopSpeaking = useCallback(() => {
+    speechSeqRef.current += 1;
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    setSpeaking(false);
+  }, []);
 
   useEffect(() => {
     const w = window as unknown as {
@@ -95,59 +77,75 @@ export function VoiceOrb({
       setSupported(false);
       setStatusNote("Voice unavailable in this browser");
     }
-
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      const loadVoices = () => setVoices(window.speechSynthesis.getVoices());
-      loadVoices();
-      window.speechSynthesis.onvoiceschanged = loadVoices;
-      return () => {
-        window.speechSynthesis.onvoiceschanged = null;
-      };
-    }
-  }, []);
+    return () => {
+      stopSpeaking();
+    };
+  }, [stopSpeaking]);
 
   const speakText = useCallback(
-    (rawText: string) => {
-      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-        return;
-      }
-      const clean = rawText
-        .replace(/<[^>]+>/g, " ")
-        .replace(/[`*_#>-]+/g, " ")
-        .replace(/\s{2,}/g, " ")
-        .trim();
+    async (rawText: string) => {
+      if (typeof window === "undefined") return;
+      const clean = cleanTextForBrowserSpeech(rawText);
       if (!clean) return;
 
-      window.speechSynthesis.cancel();
-      const persona = PERSONAS.find((p) => p.id === personaId) ?? PERSONAS[0];
-      const utterance = new SpeechSynthesisUtterance(clean.slice(0, 600));
-      utterance.rate = persona.rate;
-      utterance.pitch = persona.pitch;
-      const chosen =
-        voices.find(persona.match) ?? voices.find((v) => /en/i.test(v.lang));
-      if (chosen) utterance.voice = chosen;
+      stopSpeaking();
+      const seq = speechSeqRef.current;
+      const controller = new AbortController();
+      ttsAbortRef.current = controller;
 
-      utterance.onstart = () => setSpeaking(true);
-      utterance.onend = () => setSpeaking(false);
-      utterance.onerror = () => setSpeaking(false);
-      window.speechSynthesis.speak(utterance);
+      try {
+        const res = await fetch("/api/voice/synthesize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: clean,
+            voice: SINGLE_TTS_VOICE,
+            rate: "+0%",
+          }),
+          signal: controller.signal,
+        });
+        if (seq !== speechSeqRef.current) return;
+        if (!res.ok) {
+          stopSpeaking();
+          setStatusNote("Voice audio unavailable");
+          return;
+        }
+        const blob = await res.blob();
+        if (seq !== speechSeqRef.current) return;
+        const objectUrl = URL.createObjectURL(blob);
+        audioUrlRef.current = objectUrl;
+        const audio = new Audio(objectUrl);
+        audioRef.current = audio;
+        audio.onplay = () => {
+          if (seq === speechSeqRef.current) setSpeaking(true);
+        };
+        audio.onended = () => {
+          if (seq === speechSeqRef.current) stopSpeaking();
+        };
+        audio.onerror = () => {
+          if (seq === speechSeqRef.current) {
+            stopSpeaking();
+            setStatusNote("Voice playback failed");
+          }
+        };
+        await audio.play();
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        if (seq === speechSeqRef.current) {
+          stopSpeaking();
+          setStatusNote("Voice audio unavailable");
+        }
+      }
     },
-    [personaId, voices],
+    [stopSpeaking],
   );
 
   useEffect(() => {
     if (!autoSpeak || !textToSpeak || isThinking) return;
     if (lastSpokenRef.current === textToSpeak) return;
     lastSpokenRef.current = textToSpeak;
-    speakText(textToSpeak);
+    void speakText(textToSpeak);
   }, [autoSpeak, isThinking, speakText, textToSpeak]);
-
-  const stopSpeaking = () => {
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
-    setSpeaking(false);
-  };
 
   const toggleListening = () => {
     const w = window as unknown as {
@@ -169,7 +167,7 @@ export function VoiceOrb({
 
     stopSpeaking();
     const recognition = new Ctor();
-    recognition.lang = personaId === "desi_genie" ? "en-IN" : "en-US";
+    recognition.lang = "en-IN";
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
 
@@ -262,38 +260,6 @@ export function VoiceOrb({
           {statusNote && listening ? "Listening" : state === "idle" ? "Voice" : state}
         </span>
       </button>
-
-      {/* Compact Persona Switcher */}
-      <div
-        role="group"
-        aria-label="Voice persona"
-        className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] p-0.5"
-      >
-        {PERSONAS.map((p) => {
-          const active = personaId === p.id;
-          return (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => setPersonaId(p.id)}
-              className={`relative rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                active
-                  ? "text-[var(--text-primary)]"
-                  : "text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
-              }`}
-            >
-              {active && (
-                <motion.span
-                  layoutId="voice-persona-pill"
-                  transition={{ type: "spring", stiffness: 450, damping: 34 }}
-                  className="absolute inset-0 rounded-full bg-[var(--bg-elevated)] shadow-[var(--shadow-card)]"
-                />
-              )}
-              <span className="relative z-10">{p.label}</span>
-            </button>
-          );
-        })}
-      </div>
 
       {/* Auto-Speak Toggle */}
       <button

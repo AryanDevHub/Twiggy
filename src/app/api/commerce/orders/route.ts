@@ -9,6 +9,7 @@ import {
   trackOrder,
 } from "@/lib/commerce";
 import { recordUserEvent, upsertPreference } from "@/lib/personalization";
+import { buildDemoCustomerOrders } from "@/lib/demo-fixtures";
 
 const placeOrderSchema = z.object({
   confirmationId: z.string().trim().min(1).optional(),
@@ -33,6 +34,11 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(tracked);
     }
     const orders = await listOrders(auth.user);
+    if (auth.user.isDemo) {
+      return NextResponse.json({
+        orders: [...orders, ...buildDemoCustomerOrders()],
+      });
+    }
     return NextResponse.json({ orders });
   } catch (err) {
     if (err instanceof CommerceError) {

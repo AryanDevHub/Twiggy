@@ -8,11 +8,14 @@ import {
   viewCart,
 } from "@/lib/commerce";
 
+import { SelectedOptionInputSchema } from "@/lib/dish-variants";
+
 const addToCartSchema = z.object({
   dishId: z.string().trim().min(1),
   quantity: z.coerce.number().int().min(1).max(20).default(1),
   specialInstructions: z.string().max(200).optional(),
   replaceCart: z.boolean().optional(),
+  selectedOptions: z.array(SelectedOptionInputSchema).max(20).optional(),
 });
 
 export async function GET(req: NextRequest) {

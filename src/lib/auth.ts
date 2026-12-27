@@ -112,6 +112,8 @@ export function serializeUserProfile(user: User) {
     lat: user.lat,
     lng: user.lng,
     fitnessGoal: user.fitnessGoal,
+    isGuest: user.isGuest,
+    isDemo: user.isDemo,
     createdAt: user.createdAt.toISOString(),
   };
 }

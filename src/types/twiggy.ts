@@ -1,3 +1,5 @@
+import type { DishCustomizationGroup } from "@/lib/dish-variants";
+
 export type Diet = "veg" | "jain" | "eggetarian" | "nonveg";
 export type VegType = "veg" | "egg" | "nonveg";
 export type FitnessGoal = "high_protein" | "calorie_deficit" | "balanced";
@@ -39,6 +41,8 @@ export interface UserProfile {
   lat: number;
   lng: number;
   fitnessGoal: FitnessGoal | null;
+  isGuest?: boolean;
+  isDemo?: boolean;
   createdAt: string;
 }
 
@@ -73,6 +77,7 @@ export interface DishItem {
   rating: number;
   imageUrl: string;
   fitnessTags: string[];
+  customizationGroups?: DishCustomizationGroup[] | null;
   safeForUser?: boolean;
   safetyWarning?: {
     code: string;

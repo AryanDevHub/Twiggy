@@ -8,6 +8,12 @@ import {
 import { getCityCenter } from "@/lib/city-coords";
 import { hashPassword } from "@/lib/password";
 import { prisma } from "@/lib/prisma";
+import {
+  buildSignupRateLimitKeys,
+  enforceRateLimitChecks,
+  extractClientIp,
+  rateLimitExceededResponse,
+} from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -41,6 +47,19 @@ export async function POST(req: NextRequest) {
   }
 
   const email = parsed.data.email.toLowerCase();
+  const ip = extractClientIp(req);
+  const { ipKey, accountKey } = buildSignupRateLimitKeys(ip, email);
+  const rateCheck = await enforceRateLimitChecks([
+    { key: ipKey, maxRequests: 5, windowMs: 60_000 },
+    { key: accountKey, maxRequests: 5, windowMs: 60_000 },
+  ]);
+  if (!rateCheck.allowed) {
+    return rateLimitExceededResponse(
+      rateCheck.retryAfterSec,
+      "Too many sign-up attempts. Please wait a moment before trying again.",
+    );
+  }
+
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
     return NextResponse.json(

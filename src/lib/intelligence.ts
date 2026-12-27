@@ -35,7 +35,7 @@ export interface TasteMemorySummary {
 }
 
 const HINGLISH_MARKERS = [
-  /\b(kya|chahiye|dikhao|batao|karo|karna|hai|hain|mein|ke|ka|ki|ko|se|aur|ya|bhai|yaar|aaj|kal|baad|andar|upar|kam|zyada|accha|achha|bhook|bhuk|bhut|bhadiya|khana|baarish|barish|thaka|garmi|sardi|halka|garam|teekha|meetha|wahi|mera|meri|mere|hoon|hun|raha|rahi)\b/i,
+  /\b(kya|chahiye|dikhao|batao|karo|karna|hai|hain|mein|ke|ka|ki|ko|se|aur|ya|bhai|yaar|aaj|kal|baad|andar|upar|kam|zyada|accha|achha|bhook|bhuk|bhut|bhadiya|khana|baarish|barish|thaka|garmi|sardi|halka|garam|teekha|meetha|wahi|mera|meri|mere|hoon|hun|raha|rahi|badha|badhao|hata|hatao|daal|daalo|dusra|pichla|paanch|hazaar|hazar|sau|sasta|mehnga|kitni|kitne|kholo|wala|wali|wale|kahan|pahucha|gaya|gayi|tumhara|apna)\b/i,
 ];
 
 /**

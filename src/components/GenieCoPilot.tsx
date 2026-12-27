@@ -19,14 +19,29 @@ import {
   MessageSquare,
   Mic,
   Plus,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
   Smile,
   Sparkles,
+  Square,
   Star,
+  TrendingUp,
+  Volume2,
+  VolumeX,
   X,
   Zap,
 } from "lucide-react";
+import { dispatchVoiceUiAction, type VoiceUiAction } from "@/lib/voice-control";
+import {
+  VoiceLatencyRecorder,
+  extractCompletedSentences,
+} from "@/lib/voice-latency";
+import {
+  SINGLE_TTS_VOICE,
+  cleanTextForBrowserSpeech,
+} from "@/lib/tts-constants";
 import {
   deriveTasteMemory,
   detectLanguage,
@@ -539,6 +554,10 @@ export function GenieCoPilot({
   const router = useRouter();
   const pathname = usePathname() ?? "/";
   const [viewMode, setViewMode] = useState<"chat" | "voice">("chat");
+  const isPartnerRoute = pathname.startsWith("/partner");
+  const [partnerPillar, setPartnerPillar] = useState<"revenue" | "orders" | "menu">(
+    "revenue",
+  );
   const [pillar, setPillar] = useState<PillarTab>("fuel");
   const [langPref, setLangPref] = useState<LanguagePref>("auto");
 
@@ -549,6 +568,12 @@ export function GenieCoPilot({
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voiceRepliesEnabled, setVoiceRepliesEnabled] = useState(true);
+  const [lastSpokenText, setLastSpokenText] = useState<string>("");
+  const [continuousVoice, setContinuousVoice] = useState(false);
+  const [liveVoiceChat, setLiveVoiceChat] = useState(false);
+  const [voiceActivity, setVoiceActivity] = useState<string | null>(null);
   const [caption, setCaption] = useState<string>("");
   const [pulseHappy, setPulseHappy] = useState(false);
 
@@ -637,6 +662,38 @@ export function GenieCoPilot({
   const seenInvocationsRef = useRef<Set<string>>(new Set());
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const lastSpokenRef = useRef<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const speechSeqRef = useRef<number>(0);
+  const manualStopRef = useRef<boolean>(false);
+  const continuousRestartTimerRef = useRef<number | null>(null);
+  const continuousVoiceRef = useRef<boolean>(continuousVoice);
+  const liveVoiceChatRef = useRef<boolean>(liveVoiceChat);
+  const viewModeRef = useRef(viewMode);
+  const openRef = useRef(open);
+  const isLoadingRef = useRef(false);
+  const speakingRef = useRef(speaking);
+  const listeningRef = useRef(listening);
+  const startVoiceMicRef = useRef<() => void>(() => {});
+  const streamedMsgIdRef = useRef<string | null>(null);
+  const streamedOffsetRef = useRef<number>(0);
+  const speechQueueRef = useRef<Array<{ text: string; promise: Promise<Blob | null> }>>([]);
+  const isPlayingQueueRef = useRef<boolean>(false);
+  const voiceSessionIdRef = useRef<string | null>(null);
+  const activeTurnIdRef = useRef<string | null>(null);
+  const latencyRecorderRef = useRef<VoiceLatencyRecorder>(new VoiceLatencyRecorder());
+  const silenceEndpointTimerRef = useRef<number | null>(null);
+  const [lastTurnFirstAudioMs, setLastTurnFirstAudioMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    continuousVoiceRef.current = continuousVoice;
+    liveVoiceChatRef.current = liveVoiceChat;
+    viewModeRef.current = viewMode;
+    openRef.current = open;
+    speakingRef.current = speaking;
+    listeningRef.current = listening;
+  }, [continuousVoice, listening, liveVoiceChat, open, speaking, viewMode]);
 
   const tasteMemory = useMemo(() => deriveTasteMemory(orders), [orders]);
 
@@ -687,6 +744,7 @@ export function GenieCoPilot({
     handleInputChange,
     handleSubmit,
     append,
+    stop,
     isLoading,
     error,
   } = useChat({
@@ -695,7 +753,7 @@ export function GenieCoPilot({
       companionContext,
       languagePref: langPref,
       memoryNote,
-      voiceMode: viewMode === "voice",
+      voiceMode: viewMode === "voice" || liveVoiceChat,
       visionContext,
       activeRecipe: activeRecipeTitle ? { title: activeRecipeTitle } : null,
     },
@@ -807,27 +865,290 @@ export function GenieCoPilot({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading, open, viewMode]);
 
-  const speakReply = useCallback(
-    (rawText: string) => {
-      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-      const clean = rawText
-        .replace(/<[^>]+>/g, " ")
-        .replace(/[`*_#>-]+/g, " ")
-        .replace(/\s{2,}/g, " ")
-        .trim();
+  const stopSpeech = useCallback(() => {
+    speechSeqRef.current += 1;
+    speechQueueRef.current = [];
+    isPlayingQueueRef.current = false;
+    if (continuousRestartTimerRef.current !== null) {
+      window.clearTimeout(continuousRestartTimerRef.current);
+      continuousRestartTimerRef.current = null;
+    }
+    if (silenceEndpointTimerRef.current !== null) {
+      window.clearTimeout(silenceEndpointTimerRef.current);
+      silenceEndpointTimerRef.current = null;
+    }
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    setSpeaking(false);
+    setVoiceActivity(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopSpeech();
+    };
+  }, [stopSpeech]);
+
+  useEffect(() => {
+    const active = viewMode === "voice" || liveVoiceChat;
+    if (active && !voiceSessionIdRef.current) {
+      voiceSessionIdRef.current = `vsession_${Date.now().toString(36)}`;
+    } else if (!active && voiceSessionIdRef.current) {
+      voiceSessionIdRef.current = null;
+    }
+  }, [liveVoiceChat, viewMode]);
+
+  useEffect(() => {
+    if (!open) {
+      manualStopRef.current = true;
+      setLiveVoiceChat(false);
+      voiceSessionIdRef.current = null;
+      stop();
+      stopSpeech();
+    }
+  }, [open, stop, stopSpeech]);
+
+  const scheduleContinuousListen = useCallback(() => {
+    if (continuousRestartTimerRef.current !== null) {
+      window.clearTimeout(continuousRestartTimerRef.current);
+      continuousRestartTimerRef.current = null;
+    }
+    if (silenceEndpointTimerRef.current !== null) {
+      window.clearTimeout(silenceEndpointTimerRef.current);
+      silenceEndpointTimerRef.current = null;
+    }
+    if (
+      !continuousVoiceRef.current ||
+      manualStopRef.current ||
+      (viewModeRef.current !== "voice" && !liveVoiceChatRef.current) ||
+      !openRef.current
+    ) {
+      return;
+    }
+    continuousRestartTimerRef.current = window.setTimeout(() => {
+      continuousRestartTimerRef.current = null;
+      if (
+        continuousVoiceRef.current &&
+        !manualStopRef.current &&
+        (viewModeRef.current === "voice" || liveVoiceChatRef.current) &&
+        openRef.current &&
+        !listeningRef.current &&
+        !speakingRef.current &&
+        !isLoadingRef.current &&
+        !isPlayingQueueRef.current
+      ) {
+        startVoiceMicRef.current();
+      }
+    }, 220);
+  }, []);
+
+  const playNextSpeechChunk = useCallback(async (seq: number) => {
+    if (isPlayingQueueRef.current || seq !== speechSeqRef.current) return;
+    const nextItem = speechQueueRef.current.shift();
+    if (!nextItem) {
+      setSpeaking(false);
+      setVoiceActivity(null);
+      if (!isLoadingRef.current) {
+        scheduleContinuousListen();
+      }
+      return;
+    }
+
+    isPlayingQueueRef.current = true;
+    setVoiceActivity("Speaking…");
+
+    try {
+      const blob = await nextItem.promise;
+      if (seq !== speechSeqRef.current) {
+        isPlayingQueueRef.current = false;
+        return;
+      }
+      if (!blob) {
+        isPlayingQueueRef.current = false;
+        if (speechQueueRef.current.length === 0) {
+          setSpeaking(false);
+          setVoiceActivity("Voice audio unavailable — tap Replay to retry");
+        } else {
+          void playNextSpeechChunk(seq);
+        }
+        return;
+      }
+
+      const objectUrl = URL.createObjectURL(blob);
+      audioUrlRef.current = objectUrl;
+      const audio = new Audio(objectUrl);
+      audioRef.current = audio;
+
+      audio.onplay = () => {
+        if (seq === speechSeqRef.current) {
+          setSpeaking(true);
+          setVoiceActivity("Speaking…");
+          if (activeTurnIdRef.current) {
+            const turnId = activeTurnIdRef.current;
+            const existing = latencyRecorderRef.current.getTurn(turnId);
+            if (!existing || existing.speechEndToFirstAudioMs === null) {
+              latencyRecorderRef.current.mark(turnId, {
+                firstPlaybackAt: performance.now(),
+              });
+              const updated = latencyRecorderRef.current.getTurn(turnId);
+              if (updated?.speechEndToFirstAudioMs !== null && updated?.speechEndToFirstAudioMs !== undefined) {
+                setLastTurnFirstAudioMs(updated.speechEndToFirstAudioMs);
+              }
+            }
+          }
+        }
+      };
+      audio.onended = () => {
+        if (audioUrlRef.current === objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+          audioUrlRef.current = null;
+        }
+        audioRef.current = null;
+        isPlayingQueueRef.current = false;
+        if (seq === speechSeqRef.current) {
+          void playNextSpeechChunk(seq);
+        }
+      };
+      audio.onerror = () => {
+        if (audioUrlRef.current === objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+          audioUrlRef.current = null;
+        }
+        audioRef.current = null;
+        isPlayingQueueRef.current = false;
+        if (seq === speechSeqRef.current) {
+          void playNextSpeechChunk(seq);
+        }
+      };
+
+      await audio.play();
+    } catch (err) {
+      isPlayingQueueRef.current = false;
+      if (seq !== speechSeqRef.current) return;
+      if (err instanceof Error && err.name === "NotAllowedError") {
+        stopSpeech();
+        setVoiceActivity("Tap Replay to hear response");
+        return;
+      }
+      void playNextSpeechChunk(seq);
+    }
+  }, [scheduleContinuousListen, stopSpeech]);
+
+  const enqueueSpeechChunk = useCallback(
+    (rawChunk: string, opts?: { reset?: boolean }) => {
+      if (voiceMuted || !voiceRepliesEnabled) {
+        if (!isLoadingRef.current) scheduleContinuousListen();
+        return;
+      }
+      const clean = cleanTextForBrowserSpeech(rawChunk);
       if (!clean) return;
-      window.speechSynthesis.cancel();
-      const utt = new SpeechSynthesisUtterance(clean.slice(0, 420));
-      const detected = langPref === "auto" ? detectLanguage(clean) : langPref;
-      utt.lang =
-        detected === "hi" ? "hi-IN" : detected === "hinglish" ? "en-IN" : "en-US";
-      utt.rate = 1.02;
-      utt.onstart = () => setSpeaking(true);
-      utt.onend = () => setSpeaking(false);
-      utt.onerror = () => setSpeaking(false);
-      window.speechSynthesis.speak(utt);
+
+      if (opts?.reset) {
+        stopSpeech();
+      }
+      const seq = speechSeqRef.current;
+      if (!ttsAbortRef.current) {
+        ttsAbortRef.current = new AbortController();
+      }
+      const signal = ttsAbortRef.current.signal;
+      if (!isPlayingQueueRef.current && speechQueueRef.current.length === 0) {
+        setVoiceActivity("Generating natural voice…");
+      }
+
+      const turnId = activeTurnIdRef.current;
+      if (turnId) {
+        const current = latencyRecorderRef.current.getTurn(turnId);
+        if (!current || current.ttsGenerationMs === null) {
+          latencyRecorderRef.current.mark(turnId, {
+            firstTtsRequestAt: performance.now(),
+          });
+        }
+      }
+
+      const promise = fetch("/api/voice/synthesize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: clean,
+          voice: SINGLE_TTS_VOICE,
+          rate: "+0%",
+        }),
+        signal,
+      })
+        .then((res) => {
+          if (!res.ok) return null;
+          if (turnId) {
+            latencyRecorderRef.current.mark(turnId, {
+              firstAudioBytesAt: performance.now(),
+            });
+          }
+          return res.blob();
+        })
+        .catch(() => null);
+
+      speechQueueRef.current.push({ text: clean, promise });
+      if (!isPlayingQueueRef.current) {
+        void playNextSpeechChunk(seq);
+      }
     },
-    [langPref],
+    [playNextSpeechChunk, scheduleContinuousListen, stopSpeech, voiceMuted, voiceRepliesEnabled],
+  );
+
+  const speakReply = useCallback(
+    async (rawText: string, opts?: { force?: boolean }) => {
+      if (!opts?.force && (voiceMuted || !voiceRepliesEnabled)) {
+        scheduleContinuousListen();
+        return;
+      }
+      if (typeof window === "undefined") return;
+      const clean = cleanTextForBrowserSpeech(rawText);
+      if (!clean) return;
+
+      stopSpeech();
+      const seq = speechSeqRef.current;
+      setLastSpokenText(clean);
+
+      const controller = new AbortController();
+      ttsAbortRef.current = controller;
+      setVoiceActivity("Generating natural voice…");
+
+      const promise = fetch("/api/voice/synthesize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: clean,
+          voice: SINGLE_TTS_VOICE,
+          rate: "+0%",
+        }),
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.blob() : null))
+        .catch((err) => {
+          if (err instanceof Error && err.name === "AbortError") return null;
+          return null;
+        });
+
+      speechQueueRef.current.push({ text: clean, promise });
+      await playNextSpeechChunk(seq);
+    },
+    [
+      playNextSpeechChunk,
+      scheduleContinuousListen,
+      stopSpeech,
+      voiceMuted,
+      voiceRepliesEnabled,
+    ],
   );
 
   useEffect(() => {
@@ -835,22 +1156,88 @@ export function GenieCoPilot({
     let refreshCart = false;
     let refreshOrders = false;
 
-    for (const msg of messages) {
-      if (
-        msg.role === "assistant" &&
-        msg.content.trim() &&
-        viewMode === "voice" &&
-        !isLoading
-      ) {
-        if (lastSpokenRef.current !== msg.content) {
-          lastSpokenRef.current = msg.content;
-          setCaption(msg.content.slice(0, 140));
-          speakReply(msg.content);
+    const voiceActive = viewMode === "voice" || liveVoiceChat;
+    const latestAssistant = [...messages]
+      .reverse()
+      .find((m) => m.role === "assistant" && m.content.trim().length > 0);
+
+    if (latestAssistant && voiceActive) {
+      if (streamedMsgIdRef.current !== latestAssistant.id) {
+        streamedMsgIdRef.current = latestAssistant.id;
+        streamedOffsetRef.current = 0;
+        if (isLoading) {
+          stopSpeech();
+        }
+        if (activeTurnIdRef.current) {
+          latencyRecorderRef.current.mark(activeTurnIdRef.current, {
+            firstTokenAt: performance.now(),
+          });
         }
       }
 
+      const full = latestAssistant.content;
+      if (isLoading) {
+        const { sentences, nextOffset } = extractCompletedSentences(
+          full,
+          streamedOffsetRef.current,
+          12,
+        );
+        if (sentences.length > 0) {
+          streamedOffsetRef.current = nextOffset;
+          if (activeTurnIdRef.current) {
+            latencyRecorderRef.current.mark(activeTurnIdRef.current, {
+              firstSentenceAt: performance.now(),
+            });
+          }
+          for (const sentence of sentences) {
+            enqueueSpeechChunk(sentence);
+          }
+        }
+      } else {
+        const remaining = full.slice(streamedOffsetRef.current);
+        if (activeTurnIdRef.current) {
+          latencyRecorderRef.current.mark(activeTurnIdRef.current, {
+            completedAt: performance.now(),
+          });
+        }
+        if (remaining.trim()) {
+          streamedOffsetRef.current = full.length;
+          if (lastSpokenRef.current !== full) {
+            lastSpokenRef.current = full;
+            setLastSpokenText(cleanTextForBrowserSpeech(full));
+            setCaption(full.slice(0, 140));
+            enqueueSpeechChunk(remaining);
+          }
+        } else if (lastSpokenRef.current !== full) {
+          lastSpokenRef.current = full;
+          setLastSpokenText(cleanTextForBrowserSpeech(full));
+          setCaption(full.slice(0, 140));
+        }
+      }
+    }
+
+    for (const msg of messages) {
       for (const inv of msg.toolInvocations ?? []) {
+        if (inv.state === "call" && voiceActive && isLoading) {
+          if (inv.toolName.includes("analytics")) {
+            setVoiceActivity("Checking analytics…");
+          } else if (inv.toolName.includes("order")) {
+            setVoiceActivity("Checking order…");
+          } else if (inv.toolName.includes("search") || inv.toolName.includes("menu")) {
+            setVoiceActivity("Searching kitchens…");
+          }
+          if (activeTurnIdRef.current) {
+            latencyRecorderRef.current.mark(activeTurnIdRef.current, {
+              toolStartAt: performance.now(),
+            });
+          }
+        }
         if (inv.state !== "result") continue;
+        if (activeTurnIdRef.current) {
+          latencyRecorderRef.current.mark(activeTurnIdRef.current, {
+            toolEndAt: performance.now(),
+          });
+        }
         if (seenInvocationsRef.current.has(inv.toolCallId)) continue;
         seenInvocationsRef.current.add(inv.toolCallId);
 
@@ -882,6 +1269,35 @@ export function GenieCoPilot({
         }
         if (inv.toolName === "cancel_order" && !blocked) refreshOrders = true;
 
+        if (res.confirmationRequired) {
+          setVoiceActivity("Waiting for your confirmation…");
+        }
+
+        const uiAction = res.uiAction as VoiceUiAction | undefined;
+        if (uiAction && !blocked) {
+          if (uiAction.type === "NAVIGATE") {
+            setVoiceActivity(`Opening ${uiAction.label}…`);
+            router.push(uiAction.route);
+          } else if (uiAction.type === "SWITCH_PARTNER_TAB") {
+            setVoiceActivity(`Opening ${uiAction.label}…`);
+            if (!pathname.startsWith("/partner")) {
+              router.push("/partner");
+            }
+            dispatchVoiceUiAction(uiAction);
+          } else if (uiAction.type === "ANALYTICS_CONTROL") {
+            setVoiceActivity("Updating Analytics view…");
+            if (!pathname.startsWith("/partner")) {
+              router.push("/partner");
+            }
+            dispatchVoiceUiAction(uiAction);
+          } else if (uiAction.type === "OPEN_CART") {
+            setVoiceActivity("Opening Cart…");
+            window.dispatchEvent(new CustomEvent("twiggy:open-cart"));
+          } else {
+            dispatchVoiceUiAction(uiAction);
+          }
+        }
+
         newEntries.push({
           id: inv.toolCallId,
           toolName: inv.toolName,
@@ -906,16 +1322,18 @@ export function GenieCoPilot({
     if (refreshCart) void onCartChanged();
     if (refreshOrders) void onOrdersChanged();
   }, [
+    enqueueSpeechChunk,
     isLoading,
+    liveVoiceChat,
     messages,
     onCartChanged,
     onOrdersChanged,
     onTracesEmitted,
-    speakReply,
+    stopSpeech,
     viewMode,
   ]);
 
-  const toggleVoiceMic = () => {
+  const startVoiceMic = useCallback(() => {
     const w = window as unknown as {
       SpeechRecognition?: SpeechRecognitionCtor;
       webkitSpeechRecognition?: SpeechRecognitionCtor;
@@ -925,26 +1343,31 @@ export function GenieCoPilot({
       setCaption("Speech service unavailable — tap a quick voice prompt below.");
       return;
     }
+    if (listeningRef.current) return;
 
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setListening(false);
-      return;
+    manualStopRef.current = false;
+    // Barge-in: abort any active generation or playback immediately when user starts speaking
+    if (isLoadingRef.current) {
+      stop();
     }
+    stopSpeech();
 
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      setSpeaking(false);
-    }
+    const turnId = `turn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    activeTurnIdRef.current = turnId;
+    latencyRecorderRef.current.startTurn(turnId, {
+      speechStartAt: performance.now(),
+    });
 
     const rec = new Ctor();
+    let gotTranscript = false;
+    let latestInterim = "";
     rec.lang =
       effectiveLang === "hi"
         ? "hi-IN"
         : effectiveLang === "hinglish"
           ? "en-IN"
           : "en-US";
-    rec.interimResults = false;
+    rec.interimResults = true;
     rec.maxAlternatives = 1;
 
     rec.onstart = () => {
@@ -957,29 +1380,127 @@ export function GenieCoPilot({
             : "AI is listening…",
       );
     };
-    rec.onend = () => setListening(false);
+    rec.onend = () => {
+      if (silenceEndpointTimerRef.current !== null) {
+        window.clearTimeout(silenceEndpointTimerRef.current);
+        silenceEndpointTimerRef.current = null;
+      }
+      setListening(false);
+      if (!gotTranscript && latestInterim.trim().length >= 2) {
+        gotTranscript = true;
+        const cleanTranscript = latestInterim.trim();
+        const now = performance.now();
+        latencyRecorderRef.current.mark(turnId, {
+          speechEndAt: now,
+          finalTranscriptAt: now,
+          aiRequestStartAt: now,
+        });
+        setCaption(`"${cleanTranscript}"`);
+        void append({ role: "user", content: cleanTranscript });
+        return;
+      }
+      if (
+        !gotTranscript &&
+        continuousVoiceRef.current &&
+        !manualStopRef.current &&
+        (viewModeRef.current === "voice" || liveVoiceChatRef.current) &&
+        openRef.current &&
+        !isLoadingRef.current &&
+        !speakingRef.current &&
+        !isPlayingQueueRef.current
+      ) {
+        scheduleContinuousListen();
+      }
+    };
     rec.onerror = (ev) => {
       setListening(false);
       if (ev.error === "network") {
+        manualStopRef.current = true;
         setCaption(
           "Live mic blocked in this embedded browser — open in Chrome or tap a chip below.",
         );
-      } else if (ev.error === "not-allowed") {
+      } else if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+        manualStopRef.current = true;
         setCaption("Allow microphone access or tap a chip below.");
-      } else {
+      } else if (ev.error !== "no-speech" && ev.error !== "aborted") {
         setCaption(`Mic error: ${ev.error}`);
       }
     };
     rec.onresult = (ev) => {
-      const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+      const results = ev.results as unknown as ArrayLike<{
+        isFinal?: boolean;
+        0: { transcript: string };
+      }>;
+      let interim = "";
+      let finalText = "";
+      for (let i = 0; i < results.length; i += 1) {
+        const res = results[i];
+        const text = res?.[0]?.transcript ?? "";
+        if (res?.isFinal) {
+          finalText += text;
+        } else {
+          interim += text;
+        }
+      }
+      if (interim.trim()) {
+        latestInterim = interim.trim();
+        setCaption(`"${latestInterim}…"`);
+        if (silenceEndpointTimerRef.current !== null) {
+          window.clearTimeout(silenceEndpointTimerRef.current);
+        }
+        // Fast 750ms silence endpointing for responsive turn-taking
+        if (latestInterim.split(/\s+/).length >= 2) {
+          silenceEndpointTimerRef.current = window.setTimeout(() => {
+            silenceEndpointTimerRef.current = null;
+            if (!gotTranscript && listeningRef.current) {
+              try {
+                rec.stop();
+              } catch {
+                // Ignore if already stopped
+              }
+            }
+          }, 750);
+        }
+      }
+      const transcript = finalText.trim();
       if (transcript) {
+        gotTranscript = true;
+        if (silenceEndpointTimerRef.current !== null) {
+          window.clearTimeout(silenceEndpointTimerRef.current);
+          silenceEndpointTimerRef.current = null;
+        }
+        const now = performance.now();
+        latencyRecorderRef.current.mark(turnId, {
+          speechEndAt: now,
+          finalTranscriptAt: now,
+          aiRequestStartAt: now,
+        });
         setCaption(`"${transcript}"`);
+        rec.stop();
         void append({ role: "user", content: transcript });
       }
     };
 
     recognitionRef.current = rec;
     rec.start();
+  }, [append, effectiveLang, scheduleContinuousListen, stop, stopSpeech]);
+
+  useEffect(() => {
+    startVoiceMicRef.current = startVoiceMic;
+  }, [startVoiceMic]);
+
+  useEffect(() => {
+    isLoadingRef.current = isLoading;
+  }, [isLoading]);
+
+  const toggleVoiceMic = () => {
+    if (listening && recognitionRef.current) {
+      manualStopRef.current = true;
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+    startVoiceMic();
   };
 
   const cartDishIds = useMemo(
@@ -1027,10 +1548,12 @@ export function GenieCoPilot({
                   </div>
                   <div className="leading-tight">
                     <h2 className="text-[15px] font-bold tracking-tight text-[#1C1917]">
-                      Twiggy Genie
+                      {isPartnerRoute ? "Twiggy Partner AI" : "Twiggy Genie"}
                     </h2>
                     <p className="text-[11px] text-[#78716C]">
-                      Ask for anything. Delivered in minutes.
+                      {isPartnerRoute
+                        ? "Kitchen Intelligence · Revenue, Peak & Orders"
+                        : "Ask for anything. Delivered in minutes."}
                     </p>
                   </div>
                 </div>
@@ -1068,7 +1591,86 @@ export function GenieCoPilot({
                 </div>
               </div>
 
-              {/* 3 Iconic Mode Pills: Fuel Mode | Calorie Sense | Mood Mode */}
+              {/* 3 Iconic Mode Pills */}
+              {isPartnerRoute ? (
+                <div className="mt-3 space-y-2">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPartnerPillar("revenue");
+                        setViewMode("chat");
+                      }}
+                      className={`flex items-center justify-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-[0.97] ${
+                        partnerPillar === "revenue"
+                          ? "bg-[#EA580C] text-white shadow-sm"
+                          : "border border-[var(--border-hairline)] bg-white text-[#1C1917] hover:border-[#EA580C]/40"
+                      }`}
+                    >
+                      <TrendingUp className="h-3 w-3" /> Revenue &amp; Peak
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPartnerPillar("orders");
+                        setViewMode("chat");
+                      }}
+                      className={`flex items-center justify-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-[0.97] ${
+                        partnerPillar === "orders"
+                          ? "bg-[#EA580C] text-white shadow-sm"
+                          : "border border-[var(--border-hairline)] bg-white text-[#1C1917] hover:border-[#EA580C]/40"
+                      }`}
+                    >
+                      <ShoppingBag className="h-3 w-3" /> Orders &amp; Prep
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPartnerPillar("menu");
+                        setViewMode("chat");
+                      }}
+                      className={`flex items-center justify-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-[0.97] ${
+                        partnerPillar === "menu"
+                          ? "bg-[#EA580C] text-white shadow-sm"
+                          : "border border-[var(--border-hairline)] bg-white text-[#1C1917] hover:border-[#EA580C]/40"
+                      }`}
+                    >
+                      <ChefHat className="h-3 w-3" /> Menu &amp; Reviews
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(partnerPillar === "revenue"
+                      ? [
+                          { label: "Last 5d peak time", prompt: "Last 5 days order peak time?" },
+                          { label: "Last 5d revenue", prompt: "My last 5 days revenue breakdown" },
+                          { label: "Today vs 7D", prompt: "Compare today's sales vs last 7 days" },
+                        ]
+                      : partnerPillar === "orders"
+                        ? [
+                            { label: "Pending orders", prompt: "Show my pending and active kitchen orders" },
+                            { label: "Prep & cancels", prompt: "What is my average prep time and cancellation rate?" },
+                          ]
+                        : [
+                            { label: "Top dishes", prompt: "Which dishes are top-selling in the last 30 days?" },
+                            { label: "Review sentiment", prompt: "Summarize recent customer reviews and rating sentiment" },
+                          ]
+                    ).map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => {
+                          setViewMode("chat");
+                          void append({ role: "user", content: chip.prompt });
+                        }}
+                        className="rounded-full border border-[#EA580C]/25 bg-[#FFF7ED] px-2.5 py-1 text-[10px] font-semibold text-[#9A3412] hover:bg-[#FFEDD5] disabled:opacity-50"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
               <div className="mt-3 grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
@@ -1113,66 +1715,176 @@ export function GenieCoPilot({
                   <Smile className="h-3 w-3" /> Mood Mode
                 </button>
               </div>
+              )}
             </header>
 
             {viewMode === "voice" ? (
-              /* VOICE CHAT SCREEN (matches warm cream & golden waveform reference) */
-              <div className="flex flex-1 flex-col items-center justify-between gap-3 bg-[#FAF8F5] px-5 py-6 text-center">
-                <div className="space-y-1">
-                  <h3 className="font-serif text-2xl font-medium text-[#1C1917]">
-                    Voice Chat
+              /* VOICE CHAT SCREEN (Full App Voice Control Agent) */
+              <div className="flex min-h-0 flex-1 flex-col bg-[#FAF8F5]">
+                <div className="flex min-h-0 flex-1 flex-col items-center justify-evenly gap-1.5 overflow-y-auto px-4 py-2.5 text-center">
+                <div className="w-full space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="rounded-full border border-[#EA580C]/25 bg-[#FFF7ED] px-2.5 py-0.5 text-[10px] font-bold text-[#9A3412]">
+                      {listening
+                        ? "Listening…"
+                        : isLoading
+                          ? "Processing…"
+                          : speaking
+                            ? "Speaking…"
+                            : voiceActivity
+                              ? voiceActivity
+                              : "Ready"}
+                    </span>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVoiceRepliesEnabled((v) => {
+                            const next = !v;
+                            if (!next) stopSpeech();
+                            return next;
+                          });
+                        }}
+                        aria-label={voiceRepliesEnabled ? "Disable voice replies" : "Enable voice replies"}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border transition ${
+                          voiceRepliesEnabled
+                            ? "border-emerald-600/30 bg-emerald-50 text-emerald-700"
+                            : "border-[var(--border-hairline)] bg-white text-[#57534E]"
+                        }`}
+                      >
+                        {voiceRepliesEnabled ? "Voice ON" : "Voice OFF"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !continuousVoice;
+                          setContinuousVoice(next);
+                          if (next) {
+                            manualStopRef.current = false;
+                            if (!listening && !speaking && !isLoading) {
+                              startVoiceMic();
+                            }
+                          } else {
+                            manualStopRef.current = true;
+                            if (recognitionRef.current && listening) {
+                              recognitionRef.current.stop();
+                              setListening(false);
+                            }
+                          }
+                        }}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border transition ${
+                          continuousVoice
+                            ? "border-[#EA580C] bg-[#EA580C] text-white"
+                            : "border-[var(--border-hairline)] bg-white text-[#57534E]"
+                        }`}
+                      >
+                        {continuousVoice ? "Continuous ON" : "Push-to-Talk"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVoiceMuted((m) => {
+                            const next = !m;
+                            if (next) stopSpeech();
+                            return next;
+                          });
+                        }}
+                        aria-label={voiceMuted ? "Unmute spoken replies" : "Mute spoken replies"}
+                        className="rounded-full border border-[var(--border-hairline)] bg-white p-1.5 text-[#57534E] hover:text-[#1C1917]"
+                      >
+                        {voiceMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <h3 className="font-serif text-xl font-medium text-[#1C1917]">
+                    {isPartnerRoute ? "Partner Voice OS" : "Voice Control"}
                   </h3>
                   <p className="text-[11px] font-medium text-[#78716C]">
-                    AI-Powered Ordering · {LANG_LABELS[langPref]}
-                    {langPref === "auto" ? ` (${LANG_LABELS[effectiveLang]})` : ""}
+                    {isPartnerRoute
+                      ? "Navigate tabs, inspect analytics & manage orders"
+                      : `AI-Powered Ordering · ${LANG_LABELS[langPref]}`}
                   </p>
                 </div>
 
-                <VoiceAuraOrb mode={auraMode} onClick={toggleVoiceMic} />
+                <div className="-my-2 scale-[0.88]">
+                  <VoiceAuraOrb mode={auraMode} onClick={toggleVoiceMic} />
+                </div>
 
-                <p className="min-h-[36px] max-w-xs text-xs leading-relaxed text-[#57534E]">
+                <p className="max-w-xs text-[11px] leading-snug text-[#57534E]">
                   {caption ||
-                    (effectiveLang === "hinglish"
-                      ? "AI is listening… bolo kya khana hai"
-                      : effectiveLang === "hi"
-                        ? "बोलिए आज क्या मँगवाना है…"
-                        : "Tap the orb and tell me what you're craving")}
+                    (isPartnerRoute
+                      ? "Say \"Open analytics\", \"Last 5 days revenue\", or \"Show pending orders\""
+                      : effectiveLang === "hinglish"
+                        ? "AI is listening… bolo kya khana hai"
+                        : effectiveLang === "hi"
+                          ? "बोलिए आज क्या मँगवाना है…"
+                          : "Tap the orb and speak a command")}
                 </p>
 
                 <div className="flex flex-wrap justify-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const text =
-                        "Gym ke baad high-protein veg combo chahiye ₹350 ke andar";
-                      setCaption(`"${text}"`);
-                      sendPrompt(text);
-                    }}
-                    className="rounded-full border border-[#F59E0B]/40 bg-white px-3 py-1 text-[10px] font-semibold text-[#1C1917] hover:border-[#EA580C]"
-                  >
-                    Post-gym veg combo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const text = "Show me a light Jain lunch under ₹250";
-                      setCaption(`"${text}"`);
-                      sendPrompt(text);
-                    }}
-                    className="rounded-full border border-[#F59E0B]/40 bg-white px-3 py-1 text-[10px] font-semibold text-[#1C1917] hover:border-[#EA580C]"
-                  >
-                    Light Jain lunch
-                  </button>
+                  {(isPartnerRoute
+                    ? [
+                        { label: "Open Analytics", text: "Open the Analytics tab and switch to 30d" },
+                        { label: "Last 5d peak time", text: "Last 5 days order peak time?" },
+                        { label: "Pending orders", text: "Show pending orders" },
+                      ]
+                    : [
+                        { label: "Post-gym veg combo", text: "Gym ke baad high-protein veg combo chahiye ₹350 ke andar" },
+                        { label: "Open Grocery", text: "Open Genie Grocery" },
+                      ]
+                  ).map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setCaption(`"${preset.text}"`);
+                        sendPrompt(preset.text);
+                      }}
+                      className="rounded-full border border-[#F59E0B]/40 bg-white px-3 py-1 text-[10px] font-semibold text-[#1C1917] hover:border-[#EA580C]"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={toggleVoiceMic}
-                  aria-label="Toggle microphone"
-                  className="flex h-12 w-12 items-center justify-center rounded-full bg-[#EA580C] text-white shadow-lg transition hover:scale-105 hover:bg-[#C2410C] active:scale-95"
-                >
-                  <Mic className="h-5 w-5" />
-                </button>
+                </div>
+
+                <div className="flex shrink-0 items-center justify-center gap-3 border-t border-[var(--border-hairline)] bg-[#FAF8F5] px-4 py-2.5">
+                  <button
+                    type="button"
+                    onClick={toggleVoiceMic}
+                    aria-label="Toggle microphone"
+                    className="flex h-11 w-11 items-center justify-center rounded-full bg-[#EA580C] text-white shadow-lg transition hover:scale-105 hover:bg-[#C2410C] active:scale-95"
+                  >
+                    <Mic className="h-5 w-5" />
+                  </button>
+                  {lastSpokenText && (
+                    <button
+                      type="button"
+                      onClick={() => void speakReply(lastSpokenText, { force: true })}
+                      aria-label="Replay last response"
+                      title="Replay last response"
+                      className="flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-white text-[#57534E] hover:border-[#EA580C] hover:text-[#EA580C]"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                    </button>
+                  )}
+                  {(listening || speaking || voiceActivity === "Generating natural voice…") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        manualStopRef.current = true;
+                        if (recognitionRef.current && listening) recognitionRef.current.stop();
+                        setListening(false);
+                        stopSpeech();
+                      }}
+                      aria-label="Stop voice"
+                      className="flex h-10 w-10 items-center justify-center rounded-full border border-[#B91C1C]/30 bg-white text-[#B91C1C] hover:bg-[#FEF2F2]"
+                    >
+                      <Square className="h-4 w-4 fill-current" />
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               /* CHAT / DISCOVERY SCREEN */
@@ -1981,6 +2693,10 @@ export function GenieCoPilot({
                                   city: string;
                                   dailyBudgetInr: number;
                                   totalEstimatedInr: number;
+                                  totalEstimatedProteinMin?: number;
+                                  totalEstimatedProteinMax?: number;
+                                  totalEstimatedKcalMin?: number;
+                                  totalEstimatedKcalMax?: number;
                                   disclaimer: string;
                                   slots: Array<{
                                     slot: string;
@@ -1990,18 +2706,31 @@ export function GenieCoPilot({
                                     restaurantName: string;
                                     price: number;
                                     kcalLabel: string;
+                                    proteinLabel?: string;
                                   }>;
                                 };
                                 return (
                                   <div className="space-y-2 rounded-2xl border border-[#15803D]/25 bg-[#F0FDF4]/60 p-3 text-[11px]">
-                                    <div className="flex items-center justify-between">
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
                                       <p className="font-bold text-[#1C1917]">
                                         1-Day Smart Fuel Plan ({mp.city})
                                       </p>
-                                      <span className="rounded-full bg-[#15803D]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#15803D]">
-                                        ₹{mp.totalEstimatedInr} / ₹{mp.dailyBudgetInr}
-                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        {mp.totalEstimatedProteinMin !== undefined && (
+                                          <span className="rounded-full bg-[#EA580C]/10 px-2 py-0.5 font-mono text-[10px] font-bold text-[#9A3412]">
+                                            ~{mp.totalEstimatedProteinMin}–{mp.totalEstimatedProteinMax}g protein
+                                          </span>
+                                        )}
+                                        <span className="rounded-full bg-[#15803D]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#15803D]">
+                                          ₹{mp.totalEstimatedInr} / ₹{mp.dailyBudgetInr}
+                                        </span>
+                                      </div>
                                     </div>
+                                    {mp.totalEstimatedKcalMin !== undefined && (
+                                      <p className="text-[10px] text-[#57534E]">
+                                        Day Total: ~{mp.totalEstimatedKcalMin}–{mp.totalEstimatedKcalMax} kcal est.
+                                      </p>
+                                    )}
                                     <div className="space-y-1.5">
                                       {mp.slots.map((s) => (
                                         <div
@@ -2017,6 +2746,7 @@ export function GenieCoPilot({
                                             </p>
                                             <p className="truncate text-[9px] text-[#78716C]">
                                               {s.restaurantName} · ₹{s.price} · {s.kcalLabel}
+                                              {s.proteinLabel ? ` · ${s.proteinLabel}` : ""}
                                             </p>
                                           </div>
                                           <button
@@ -2124,6 +2854,84 @@ export function GenieCoPilot({
                         : "Illustrative kcal est."}
                     </span>
                   </div>
+
+                  {/* Live Hands-Free Voice Bar inside Chat View */}
+                  {(liveVoiceChat || listening || speaking || voiceActivity) && (
+                    <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl border border-[#EA580C]/25 bg-[#FFF7ED] px-3 py-1.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            listening
+                              ? "animate-pulse bg-[#EA580C]"
+                              : speaking
+                                ? "animate-pulse bg-emerald-600"
+                                : "bg-amber-500"
+                          }`}
+                        />
+                        <span className="truncate text-[11px] font-semibold text-[#9A3412]">
+                          {listening
+                            ? caption && caption.startsWith("\"")
+                              ? caption
+                              : "Listening… speak naturally"
+                            : isLoading
+                              ? "Thinking…"
+                              : speaking
+                                ? "Speaking…"
+                                : voiceActivity ?? "Continuous voice ready"}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {lastTurnFirstAudioMs !== null && (
+                          <span
+                            title="Speech-end to first audio latency"
+                            className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[#78716C]"
+                          >
+                            {lastTurnFirstAudioMs}ms
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVoiceMuted((m) => {
+                              const next = !m;
+                              if (next) stopSpeech();
+                              return next;
+                            });
+                          }}
+                          aria-label={voiceMuted ? "Unmute spoken replies" : "Mute spoken replies"}
+                          className="rounded-full bg-white p-1 text-[#57534E] hover:text-[#1C1917]"
+                        >
+                          {voiceMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                        </button>
+                        {lastSpokenText && (
+                          <button
+                            type="button"
+                            onClick={() => void speakReply(lastSpokenText, { force: true })}
+                            aria-label="Replay last response"
+                            className="rounded-full bg-white p-1 text-[#57534E] hover:text-[#EA580C]"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            manualStopRef.current = true;
+                            setLiveVoiceChat(false);
+                            setContinuousVoice(false);
+                            if (recognitionRef.current && listening) recognitionRef.current.stop();
+                            setListening(false);
+                            stop();
+                            stopSpeech();
+                          }}
+                          aria-label="Stop live voice"
+                          className="rounded-full bg-white p-1 text-[#B91C1C] hover:bg-[#FEF2F2]"
+                        >
+                          <Square className="h-3.5 w-3.5 fill-current" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Staged Photo Preview Bar (ChatGPT / Instagram style before sending) */}
                   {pendingAttachment && (
@@ -2269,6 +3077,34 @@ export function GenieCoPilot({
                       }
                       className="flex-1 bg-transparent text-xs text-[#1C1917] outline-none placeholder:text-[#78716C]"
                     />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (liveVoiceChat || listening) {
+                          manualStopRef.current = true;
+                          setLiveVoiceChat(false);
+                          setContinuousVoice(false);
+                          if (recognitionRef.current && listening) recognitionRef.current.stop();
+                          setListening(false);
+                          stopSpeech();
+                        } else {
+                          manualStopRef.current = false;
+                          setLiveVoiceChat(true);
+                          setContinuousVoice(true);
+                          setVoiceRepliesEnabled(true);
+                          startVoiceMic();
+                        }
+                      }}
+                      aria-label={liveVoiceChat || listening ? "Stop live voice chat" : "Start live voice chat"}
+                      title={liveVoiceChat || listening ? "Stop hands-free voice" : "Talk hands-free while viewing chat"}
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
+                        liveVoiceChat || listening
+                          ? "animate-pulse bg-[#EA580C] text-white"
+                          : "text-[#78716C] hover:bg-[#FFF7ED] hover:text-[#EA580C]"
+                      }`}
+                    >
+                      <Mic className="h-4 w-4" strokeWidth={2} />
+                    </button>
                     <button
                       type="submit"
                       disabled={

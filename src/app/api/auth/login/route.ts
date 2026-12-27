@@ -3,6 +3,12 @@ import { z } from "zod";
 import { serializeUserProfile, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { verifyPassword } from "@/lib/password";
 import { prisma } from "@/lib/prisma";
+import {
+  buildLoginRateLimitKeys,
+  enforceRateLimitChecks,
+  extractClientIp,
+  rateLimitExceededResponse,
+} from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -31,6 +37,19 @@ export async function POST(req: NextRequest) {
   }
 
   const email = parsed.data.email.toLowerCase();
+  const ip = extractClientIp(req);
+  const { ipKey, accountKey } = buildLoginRateLimitKeys(ip, email);
+  const rateCheck = await enforceRateLimitChecks([
+    { key: ipKey, maxRequests: 15, windowMs: 60_000 },
+    { key: accountKey, maxRequests: 8, windowMs: 60_000 },
+  ]);
+  if (!rateCheck.allowed) {
+    return rateLimitExceededResponse(
+      rateCheck.retryAfterSec,
+      "Too many sign-in attempts. Please wait a moment before trying again.",
+    );
+  }
+
   const user = await prisma.user.findUnique({ where: { email } });
 
   if (!user || !verifyPassword(parsed.data.password, user.passwordHash)) {
