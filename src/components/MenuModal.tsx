@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertTriangle,
@@ -9,6 +10,7 @@ import {
   Plus,
   Search,
   Star,
+  Users,
   UtensilsCrossed,
   X,
 } from "lucide-react";
@@ -34,6 +36,8 @@ export function MenuModal({
   onClose,
   onAddDish,
 }: MenuModalProps) {
+  const router = useRouter();
+  const [creatingGroup, setCreatingGroup] = useState(false);
   const [dishes, setDishes] = useState<DishItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -197,14 +201,48 @@ export function MenuModal({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close menu"
-                  className="rounded-full border border-[var(--border-hairline)] bg-[#FFFFFF] p-2 text-[#57534E] hover:text-[#1C1917]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  {restaurant.isOpen && (
+                    <button
+                      type="button"
+                      disabled={creatingGroup}
+                      onClick={async () => {
+                        setCreatingGroup(true);
+                        try {
+                          const res = await fetch("/api/group-orders", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ restaurantId: restaurant.id }),
+                          });
+                          const data = (await res.json()) as {
+                            groupOrder?: { sharePath: string };
+                            message?: string;
+                          };
+                          if (res.ok && data.groupOrder?.sharePath) {
+                            onClose();
+                            router.push(data.groupOrder.sharePath);
+                          } else {
+                            setError(data.message ?? "Could not start group order.");
+                          }
+                        } finally {
+                          setCreatingGroup(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#EA580C]/35 bg-[#FFF7ED] px-3 py-1.5 text-[11px] font-bold text-[#9A3412] hover:bg-[#FFEDD5] disabled:opacity-50"
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      {creatingGroup ? "Starting…" : "Group Order"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Close menu"
+                    className="rounded-full border border-[var(--border-hairline)] bg-[#FFFFFF] p-2 text-[#57534E] hover:text-[#1C1917]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
 
               {/* Menu / Reviews Tabs & Filter */}

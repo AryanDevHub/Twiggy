@@ -55,6 +55,11 @@ import {
 } from "@/lib/policy";
 import { prisma } from "@/lib/prisma";
 import {
+  fetchContextualWeather,
+  getTimeOfDaySlot,
+  getWeatherKeywordsForCategory,
+} from "@/lib/weather-context";
+import {
   queryPartnerAnalyticsForDays,
   resolveScopedPartnerContext,
 } from "@/lib/partner-assistant";
@@ -274,10 +279,12 @@ export async function POST(req: NextRequest) {
     () => null,
   );
 
+  const toolCache = new Map<string, unknown>();
+
   const tools = {
       search_restaurants: tool({
         description:
-          "Search open restaurants matching the user's city, cuisine, query, diet compatibility, price band, rating, and ETA. Descriptions are sanitized and wrapped in <untrusted_data> XML.",
+          "Search open restaurants matching the user's city, cuisine, query, diet compatibility, price band, rating, and ETA. Also returns top safe matching dishes per restaurant to avoid extra get_menu calls. Descriptions are sanitized and wrapped in <untrusted_data> XML.",
         parameters: z.object({
           city: z.string().optional(),
           cuisine: z.string().optional(),
@@ -291,9 +298,45 @@ export async function POST(req: NextRequest) {
         }),
         execute: async (args) => {
           const startedAt = Date.now();
+          const cacheKey = `search:${JSON.stringify(args)}`;
+          const cached = toolCache.get(cacheKey);
+          if (cached) return cached;
           try {
             const data = await searchRestaurants(activeUser, args);
-            return {
+            const topIds = data.restaurants.slice(0, 5).map((r) => r.id);
+            const allowedVeg = allowedVegTypesForDiet(activeUser.diet);
+            const safeDishesByRest = new Map<string, Array<{ dishId: string; name: string; price: number; rating: number; vegType: string; jainFriendly: boolean }>>();
+
+            if (topIds.length > 0) {
+              const previewDishes = await prisma.dish.findMany({
+                where: {
+                  restaurantId: { in: topIds },
+                  isAvailable: true,
+                  vegType: { in: allowedVeg },
+                  ...(activeUser.diet === "jain" ? { jainFriendly: true } : {}),
+                  ...(activeUser.budget > 0 ? { price: { lte: activeUser.budget } } : {}),
+                },
+                orderBy: [{ rating: "desc" }, { price: "asc" }],
+                take: 60,
+              });
+              for (const d of previewDishes) {
+                if (!validateDishForUser(d, activeUser).allowed) continue;
+                const list = safeDishesByRest.get(d.restaurantId) ?? [];
+                if (list.length < 3) {
+                  list.push({
+                    dishId: d.id,
+                    name: sanitizeDescription(d.name),
+                    price: d.price,
+                    rating: d.rating,
+                    vegType: d.vegType,
+                    jainFriendly: d.jainFriendly,
+                  });
+                  safeDishesByRest.set(d.restaurantId, list);
+                }
+              }
+            }
+
+            const result = {
               ok: true,
               latencyMs: Date.now() - startedAt,
               sanitizedXmlPreview: wrapUntrustedXml(
@@ -306,7 +349,13 @@ export async function POST(req: NextRequest) {
                 "untrusted_data",
               ),
               ...data,
+              restaurants: data.restaurants.map((r) => ({
+                ...r,
+                topSafeDishes: safeDishesByRest.get(r.id) ?? [],
+              })),
             };
+            toolCache.set(cacheKey, result);
+            return result;
           } catch (err) {
             return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
           }
@@ -331,13 +380,18 @@ export async function POST(req: NextRequest) {
         }),
         execute: async ({ restaurantId, ...filters }) => {
           const startedAt = Date.now();
+          const cacheKey = `menu:${restaurantId}:${JSON.stringify(filters)}`;
+          const cached = toolCache.get(cacheKey);
+          if (cached) return cached;
           try {
             const data = await getMenu(activeUser, restaurantId, filters);
-            return {
+            const result = {
               ok: true,
               latencyMs: Date.now() - startedAt,
               ...data,
             };
+            toolCache.set(cacheKey, result);
+            return result;
           } catch (err) {
             return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
           }
@@ -1053,6 +1107,98 @@ export async function POST(req: NextRequest) {
           }
         },
       }),
+    get_contextual_recommendations: tool({
+      description:
+        "Fetch time-of-day and live local weather-aware dish recommendations for the user's city (strictly diet, allergen, open-kitchen, and budget verified). Falls back honestly to time-of-day only if weather API is unreachable.",
+      parameters: z.object({
+        occasion: z
+          .string()
+          .trim()
+          .max(60)
+          .optional()
+          .describe("Optional mood or meal context e.g. rainy evening, breakfast, lunch"),
+      }),
+      execute: async () => {
+        const startedAt = Date.now();
+        try {
+          const center = getCityCenter(activeUser.city);
+          const lat = activeUser.lat ?? center.lat;
+          const lng = activeUser.lng ?? center.lng;
+          const [weather, candidates] = await Promise.all([
+            fetchContextualWeather(lat, lng),
+            prisma.dish.findMany({
+              where: {
+                isAvailable: true,
+                vegType: { in: allowedVegTypesForDiet(activeUser.diet) },
+                ...(activeUser.diet === "jain" ? { jainFriendly: true } : {}),
+                price: { lte: Math.max(activeUser.budget, 200) },
+                restaurant: {
+                  city: { equals: activeUser.city, mode: "insensitive" },
+                  isOpen: true,
+                },
+              },
+              include: { restaurant: true },
+              orderBy: { rating: "desc" },
+              take: 100,
+            }),
+          ]);
+
+          const timeSlot = getTimeOfDaySlot();
+          const weatherRe = getWeatherKeywordsForCategory(weather.category);
+          const picks = candidates
+            .filter(
+              (d) =>
+                validateRestaurantOpen(d.restaurant).allowed &&
+                validateDishForUser(d, activeUser).allowed,
+            )
+            .map((d) => {
+              const timeHit = timeSlot.keywordsRe.test(d.name);
+              const weatherHit = weatherRe ? weatherRe.test(d.name) : false;
+              const score = d.rating * 10 + (timeHit ? 18 : 0) + (weatherHit ? 22 : 0);
+              const reasons: string[] = [];
+              if (weatherHit && weather.available) {
+                reasons.push(
+                  `Matches ${weather.category} weather (${Math.round(weather.temperatureC ?? 0)}°C)`,
+                );
+              }
+              if (timeHit) {
+                reasons.push(timeSlot.rationale);
+              }
+              if (reasons.length === 0) {
+                reasons.push(`Top-rated ${activeUser.diet} option within ₹${activeUser.budget}`);
+              }
+              return {
+                dishId: d.id,
+                name: sanitizeDescription(d.name),
+                restaurantId: d.restaurantId,
+                restaurantName: sanitizeDescription(d.restaurant.name),
+                price: d.price,
+                rating: d.rating,
+                reason: reasons.join(" · "),
+                score,
+              };
+            })
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 5);
+
+          return {
+            ok: true,
+            latencyMs: Date.now() - startedAt,
+            data: wrapUntrustedXml(
+              JSON.stringify({
+                city: activeUser.city,
+                timeSlot: timeSlot.label,
+                weather,
+                picks,
+              }),
+              "contextual_recommendations",
+            ),
+          };
+        } catch (err) {
+          return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+        }
+      },
+    }),
     navigate_app: tool({
       description:
         "Navigate the user's browser to an authorized Twiggy Genie page or dashboard tab (e.g. home, grocery, checkout, profile, cart, customer_orders, or partner tabs like partner_overview, partner_orders, partner_menu, partner_analytics, partner_reviews, partner_earnings, partner_profile, partner_settings).",
@@ -1419,6 +1565,52 @@ export async function POST(req: NextRequest) {
       if (dnaBlock) extraContextSections.push(dnaBlock);
 
       const foodCartCount = foodCartRow?._count.items ?? 0;
+
+      // Fast deterministic clarification for ambiguous quantity on empty cart (e.g. "make it two")
+      if (
+        foodCartCount === 0 &&
+        groceryCartCount === 0 &&
+        (body.messages?.length ?? 0) <= 2 &&
+        /^(?:make it|order|give me|want)\s+(?:two|2|three|3|double)\b/i.test(
+          latestUserText.trim(),
+        )
+      ) {
+        const clarifyText =
+          replyLang === "hi"
+            ? "आपका कार्ट अभी खाली है — कृपया बताएं कि आप किस डिश की दो प्लेट ऑर्डर करना चाहते हैं?"
+            : replyLang === "hinglish"
+              ? "Aapka cart abhi khaali hai — kaunsi dish ke 2 order karne hain?"
+              : "Your cart is currently empty — which dish would you like two of?";
+        const streamBody = [
+          `0:${JSON.stringify(clarifyText)}`,
+          `e:${JSON.stringify({ finishReason: "stop", usage: { promptTokens: 10, completionTokens: 16 }, isContinued: false })}`,
+          `d:${JSON.stringify({ finishReason: "stop", usage: { promptTokens: 10, completionTokens: 16 } })}`,
+        ].join("\n") + "\n";
+        const fastHeaders = new Headers({
+          "Content-Type": "text/plain; charset=utf-8",
+          "x-vercel-ai-data-stream": "v1",
+          "x-server-preprompt-ms": String(Date.now() - chatStartedAt),
+        });
+        if (newSessionToken) {
+          fastHeaders.append(
+            "Set-Cookie",
+            `${SESSION_COOKIE_NAME}=${newSessionToken}; Path=/; HttpOnly; SameSite=Lax`,
+          );
+        }
+        return new Response(streamBody, { status: 200, headers: fastHeaders });
+      }
+
+      // Pre-check explicit allergen conflict in user's request so the LLM refuses immediately without 6-step menu loops
+      const conflictingAllergen = activeUser.allergens.find((a) =>
+        new RegExp(`\\b${a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(
+          latestUserText,
+        ),
+      );
+      if (conflictingAllergen) {
+        extraContextSections.push(
+          `## CRITICAL ALLERGEN PRE-CHECK\n- The user's request mentions **"${conflictingAllergen}"**, which is in their avoided allergens list (${activeUser.allergens.join(", ")}). Refuse adding or ordering any ${conflictingAllergen}-containing dish immediately. Do NOT loop \`get_menu\` across multiple restaurants; at most call \`search_restaurants\` once for safe ${conflictingAllergen}-free alternatives.`,
+        );
+      }
       const lastAssistantText =
         [...(body.messages ?? [])]
           .reverse()
@@ -1468,7 +1660,8 @@ export async function POST(req: NextRequest) {
           extraContextBlock,
         ),
         messages: body.messages as Parameters<typeof streamText>[0]["messages"],
-        maxSteps: 6,
+        maxSteps: 4,
+        abortSignal: AbortSignal.timeout(45_000),
         providerOptions: {
           google: {
             thinkingConfig: { thinkingBudget: 0 },

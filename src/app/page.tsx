@@ -9,7 +9,10 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  CloudSun,
   Flame,
+  MapPin,
+  Plus,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -137,6 +140,19 @@ export default function HomePage() {
   const [cart, setCart] = useState<CartState | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [contextRecs, setContextRecs] = useState<{
+    timeSlot: { label: string; rationale: string };
+    weather: { available: boolean; summary: string; source: string };
+    picks: Array<{
+      dishId: string;
+      name: string;
+      restaurantName: string;
+      price: number;
+      rating: number;
+      reason: string;
+    }>;
+  } | null>(null);
+  const [gpsPending, setGpsPending] = useState(false);
 
   const { setGenieOpen, triggerHappy } = useGlobalGenie();
   const [cartOpen, setCartOpen] = useState(false);
@@ -192,6 +208,47 @@ export default function HomePage() {
     }
   }, []);
 
+  const fetchContextRecs = useCallback(
+    async (coords?: { lat: number; lng: number }) => {
+      try {
+        const qs = coords
+          ? `?lat=${encodeURIComponent(coords.lat)}&lng=${encodeURIComponent(coords.lng)}`
+          : "";
+        const res = await fetch(`/api/recommendations/context${qs}`, {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setContextRecs(data);
+        }
+      } catch {
+        // Non-blocking contextual strip
+      }
+    },
+    [],
+  );
+
+  const handleUseGpsForWeather = useCallback(() => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      showToast("info", "Browser geolocation unavailable — using city center.");
+      return;
+    }
+    setGpsPending(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        void fetchContextRecs({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        }).finally(() => setGpsPending(false));
+      },
+      () => {
+        setGpsPending(false);
+        showToast("info", "Location permission declined — using city weather.");
+      },
+      { timeout: 5000 },
+    );
+  }, [fetchContextRecs, showToast]);
+
   const fetchRestaurants = useCallback(
     async (opts?: { city?: string; q?: string; filter?: QuickFilterId }) => {
       setLoadingRestaurants(true);
@@ -241,6 +298,7 @@ export default function HomePage() {
           fetchRestaurants({ city: activeProfile.city, filter: "all" }),
           fetchCart(),
           fetchOrders(),
+          fetchContextRecs(),
         ]);
       } else {
         router.replace("/login");
@@ -248,7 +306,7 @@ export default function HomePage() {
     } catch {
       showToast("error", "Unable to reach the Twiggy Genie server.");
     }
-  }, [fetchCart, fetchOrders, fetchRestaurants, router, showToast]);
+  }, [fetchCart, fetchContextRecs, fetchOrders, fetchRestaurants, router, showToast]);
 
   useEffect(() => {
     void bootstrapSession();
@@ -897,6 +955,65 @@ export default function HomePage() {
                 );
               })}
             </div>
+
+            {contextRecs && contextRecs.picks.length > 0 && (
+              <div className="mt-5 rounded-2xl border border-[var(--border-hairline)] bg-[#FAF8F5] p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EA580C]/10 px-2.5 py-1 text-[11px] font-bold text-[#EA580C]">
+                      <CloudSun className="h-3.5 w-3.5" />
+                      For This Moment · {contextRecs.timeSlot.label}
+                    </span>
+                    <span className="text-xs text-[#57534E]">
+                      {contextRecs.weather.summary}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleUseGpsForWeather}
+                    disabled={gpsPending}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#57534E] hover:border-[#EA580C]/40 hover:text-[#1C1917] disabled:opacity-50"
+                  >
+                    <MapPin className="h-3 w-3 text-[#EA580C]" />
+                    {gpsPending ? "Locating..." : "Use GPS"}
+                  </button>
+                </div>
+                <div className="no-scrollbar flex items-stretch gap-3 overflow-x-auto pb-1">
+                  {contextRecs.picks.map((pick) => (
+                    <div
+                      key={pick.dishId}
+                      className="flex w-60 shrink-0 flex-col justify-between rounded-xl border border-[var(--border-hairline)] bg-white p-3"
+                    >
+                      <div>
+                        <p className="truncate text-xs font-bold text-[#1C1917]">
+                          {pick.name}
+                        </p>
+                        <p className="truncate text-[11px] text-[#78716C]">
+                          {pick.restaurantName} · ★ {pick.rating.toFixed(1)}
+                        </p>
+                        <p className="mt-1 line-clamp-2 text-[11px] text-[#57534E]">
+                          {pick.reason}
+                        </p>
+                      </div>
+                      <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2">
+                        <span className="font-mono text-xs font-bold text-[#1C1917]">
+                          ₹{pick.price}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleAddToCart(pick.dishId, 1)}
+                          disabled={busyDishId === pick.dishId}
+                          className="inline-flex items-center gap-1 rounded-full bg-[#EA580C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#C2410C] disabled:opacity-50"
+                        >
+                          <Plus className="h-3 w-3" />
+                          {busyDishId === pick.dishId ? "Adding" : "ADD"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </section>
 

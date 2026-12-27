@@ -116,3 +116,22 @@ npx playwright test voice_realtime_streaming.spec.ts voice_tts.spec.ts voice_age
 - [`TWIGGY_GENIE_MULTILINGUAL_VOICE_REPORT.md`](./TWIGGY_GENIE_MULTILINGUAL_VOICE_REPORT.md) — English, Hindi & Hinglish NLU & TTS evaluation
 - [`TWIGGY_GENIE_ANALYTICS_REPORT.md`](./TWIGGY_GENIE_ANALYTICS_REPORT.md) — Partner analytics & demo data architecture
 - [`TWIGGY_GENIE_PRODUCTION_RUNBOOK.md`](./TWIGGY_GENIE_PRODUCTION_RUNBOOK.md) — Deployment & operations runbook
+- [`FINAL_HACKATHON_AUDIT.md`](./FINAL_HACKATHON_AUDIT.md) — Final hackathon audit, eval optimization, group ordering & contextual recommendations
+
+---
+
+## Hackathon Bonus Features & Verification
+
+- **Group Ordering (`/group/[code]`):** Shareable restaurant group carts via `/api/group-orders`, `/api/group-orders/[code]`, `/api/group-orders/[code]/items`, and `/api/group-orders/[code]/checkout`. Every participant's individual `diet` and `allergens` are enforced on add and re-verified at preview/checkout; only item owners or the host can modify items, and only the host can preview/place with a SHA-256 `OrderConfirmation`.
+- **Time & Weather Contextual Recommendations:** `GET /api/recommendations/context` and the `get_contextual_recommendations` chat tool combine local time-of-day slots with Open-Meteo weather (2.5s timeout, 15m cache, honest `time-only-fallback` when unreachable).
+- **9-Step Order Execution Timeline:** `GenieCoPilot.tsx` renders live, strictly tool-verified progression (`Search -> Menu -> Diet/Cart -> Cart -> Preview -> Confirm -> Order -> Track -> Delivered`).
+
+### Full Local Verification Commands
+
+```bash
+npm run typecheck
+npm test
+npm run eval -- --mode=guardrails
+.venv/Scripts/python.exe -m unittest discover -s tts_service -p "test_*.py" -v
+npm run build
+```

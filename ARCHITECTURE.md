@@ -92,3 +92,11 @@ Our defense runs in two independent layers:
 ## 6. Glass-Box Observability
 
 Every tool invocation in the Web UI emits structured telemetry to the **Guardrails** tab showing tool name, execution latency (`ms`), XML sanitization status, and exact policy block codes (`DIET_MISMATCH`, `ALLERGEN_CONFLICT`, `RESTAURANT_CLOSED`, `CART_HASH_MISMATCH`).
+
+---
+
+## 6. Group Ordering & Contextual Intelligence
+
+- **Group Orders (`GroupOrder`, `GroupOrderParticipant`, `GroupOrderItem`):** Backed by `src/lib/group-orders.ts` and `prisma/sql/stage4_group_orders.sql`. Each item added by a participant is validated against that participant's `diet` and `allergens` via `validateDishForUser`. Only the item owner or host may edit/remove an item (`403 FORBIDDEN` otherwise). Only the host may invoke `previewGroupOrder` and `placeGroupOrder`, which binds a 5-minute SHA-256 `OrderConfirmation` over the exact group cart hash and atomically consumes it inside a Prisma transaction.
+- **Contextual Recommendations (`src/lib/weather-context.ts`):** Uses Open-Meteo current weather with a 2.5-second abort timeout and 15-minute in-memory cache, falling back transparently to `source: "time-only-fallback"` if the external API is unreachable.
+- **Chat Latency & Timeout Hardening (`src/app/api/chat/route.ts`):** Per-request `toolCache` deduplicates `search_restaurants` and `get_menu` calls, `search_restaurants` embeds batched `topSafeDishes`, `streamText` is bounded to `maxSteps: 4` with a 45-second `AbortSignal.timeout`, and ambiguous empty-cart requests (`"make it two"`) short-circuit deterministically without redundant tool loops.

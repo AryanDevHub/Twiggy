@@ -2206,6 +2206,140 @@ export function GenieCoPilot({
                         </div>
                       )}
 
+                      {/* 9-Step Order Execution Timeline (strictly derived from real tool invocations) */}
+                      {!isPartnerRoute &&
+                        msg.toolInvocations &&
+                        msg.toolInvocations.some((inv) =>
+                          [
+                            "search_restaurants",
+                            "get_menu",
+                            "add_to_cart",
+                            "view_cart",
+                            "preview_order",
+                            "place_order",
+                            "track_order",
+                          ].includes(inv.toolName),
+                        ) && (() => {
+                          const invs = msg.toolInvocations ?? [];
+                          const byName = (name: string) =>
+                            invs.find((i) => i.toolName === name);
+                          const getResult = (
+                            inv: (typeof invs)[number] | undefined,
+                          ): Record<string, unknown> =>
+                            inv && inv.state === "result"
+                              ? ((inv.result ?? {}) as Record<string, unknown>)
+                              : {};
+                          const previewInv = byName("preview_order");
+                          const previewRes = getResult(previewInv);
+                          const placeInv = byName("place_order");
+                          const placeRes = getResult(placeInv);
+                          const trackInv = byName("track_order");
+                          const trackRes = getResult(trackInv);
+                          const trackStatus = String(
+                            (trackRes.data as Record<string, unknown> | undefined)?.status ??
+                              trackRes.status ??
+                              "",
+                          );
+                          const steps: Array<{
+                            key: string;
+                            label: string;
+                            state: "done" | "running" | "blocked" | "pending";
+                          }> = [
+                            "search_restaurants",
+                            "get_menu",
+                            "add_to_cart",
+                            "view_cart",
+                            "preview_order",
+                          ].map((toolName, idx) => {
+                            const labels = [
+                              "1. Search",
+                              "2. Menu",
+                              "3. Diet/Cart",
+                              "4. Cart",
+                              "5. Preview",
+                            ];
+                            const inv = byName(toolName);
+                            if (!inv) {
+                              return { key: toolName, label: labels[idx], state: "pending" };
+                            }
+                            if (inv.state !== "result") {
+                              return { key: toolName, label: labels[idx], state: "running" };
+                            }
+                            const res = getResult(inv);
+                            return {
+                              key: toolName,
+                              label: labels[idx],
+                              state: res.blocked === true || res.ok === false ? "blocked" : "done",
+                            };
+                          });
+                          steps.push({
+                            key: "confirm",
+                            label: "6. Confirm",
+                            state: placeInv
+                              ? "done"
+                              : previewInv?.state === "result" && previewRes.ok !== false
+                                ? "running"
+                                : "pending",
+                          });
+                          steps.push({
+                            key: "place_order",
+                            label: "7. Order",
+                            state: !placeInv
+                              ? "pending"
+                              : placeInv.state !== "result"
+                                ? "running"
+                                : placeRes.ok === false || placeRes.blocked === true
+                                  ? "blocked"
+                                  : "done",
+                          });
+                          steps.push({
+                            key: "track_order",
+                            label: "8. Track",
+                            state: !trackInv
+                              ? "pending"
+                              : trackInv.state !== "result"
+                                ? "running"
+                                : trackRes.ok === false
+                                  ? "blocked"
+                                  : "done",
+                          });
+                          steps.push({
+                            key: "delivered",
+                            label: "9. Delivered",
+                            state: trackStatus === "DELIVERED" ? "done" : "pending",
+                          });
+
+                          return (
+                            <div
+                              data-testid="order-execution-timeline"
+                              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] px-2.5 py-2"
+                            >
+                              <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-[#78716C]">
+                                <span>Order Execution Timeline</span>
+                                <span>Verified MCP Flow</span>
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {steps.map((step) => (
+                                  <span
+                                    key={step.key}
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                      step.state === "done"
+                                        ? "bg-[#15803D]/15 text-[#15803D]"
+                                        : step.state === "running"
+                                          ? "bg-[#EA580C]/15 text-[#EA580C]"
+                                          : step.state === "blocked"
+                                            ? "bg-[#B91C1C]/15 text-[#B91C1C]"
+                                            : "bg-[#E7E5E4]/60 text-[#78716C]"
+                                    }`}
+                                  >
+                                    {step.label}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
                       {/* Tool Traces + Rich Dish Cards */}
                       {msg.toolInvocations?.map((inv) => {
                         if (inv.state !== "result") {
