@@ -55,6 +55,47 @@ test("resolveMultilingualVoiceIntent maps English, Hindi, Hinglish, and contextu
   );
 });
 
+test("resolveMultilingualVoiceIntent handles Devanagari digits, compound Hindi numbers, allergens, removal, and preview", () => {
+  const devDigitBudget = resolveMultilingualVoiceIntent("मेरा बजट 1500 कर दो।");
+  assert.equal(devDigitBudget.intent, "UPDATE_BUDGET");
+  assert.equal(devDigitBudget.amountInr, 1500);
+
+  const devNumeralBudget = resolveMultilingualVoiceIntent("मेरा बजट १५०० रुपये कर दो।");
+  assert.equal(devNumeralBudget.intent, "UPDATE_BUDGET");
+  assert.equal(devNumeralBudget.amountInr, 1500);
+
+  const devWordsBudget = resolveMultilingualVoiceIntent("मेरा बजट पंद्रह सौ रुपये कर दो।");
+  assert.equal(devWordsBudget.intent, "UPDATE_BUDGET");
+  assert.equal(devWordsBudget.amountInr, 1500);
+
+  const hinglishBudget = resolveMultilingualVoiceIntent("Bhai budget teen sau rakhna.");
+  assert.equal(hinglishBudget.intent, "UPDATE_BUDGET");
+  assert.equal(hinglishBudget.amountInr, 300);
+
+  assert.equal(
+    resolveMultilingualVoiceIntent("Ek paneer dish add karo.").intent,
+    "ADD_TO_CART",
+  );
+  assert.equal(
+    resolveMultilingualVoiceIntent("Do butter naan add kar do.").intent,
+    "ADD_TO_CART",
+  );
+
+  const peanutAvoid = resolveMultilingualVoiceIntent("Peanut nahi hona chahiye.");
+  assert.equal(peanutAvoid.avoidAllergen, "peanut");
+
+  assert.equal(resolveMultilingualVoiceIntent("Isko hata do.").intent, "REMOVE_FROM_CART");
+  assert.equal(
+    resolveMultilingualVoiceIntent("Order confirm karne se pehle total batao.").intent,
+    "VIEW_CART",
+  );
+
+  // Unseen phrasing equivalents
+  const unseenBudget = resolveMultilingualVoiceIntent("Yaar kharch limit dhai hazaar set kar");
+  assert.equal(unseenBudget.intent, "UPDATE_BUDGET");
+  assert.equal(unseenBudget.amountInr, 2500);
+});
+
 test("detectLanguage and resolveReplyLanguage handle English, Devanagari Hindi, and Hinglish", () => {
   assert.equal(detectLanguage("Show me high protein paneer dishes"), "en");
   assert.equal(detectLanguage("मेरा बजट पांच हजार कर दो"), "hi");

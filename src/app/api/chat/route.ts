@@ -302,10 +302,28 @@ export async function POST(req: NextRequest) {
           const cached = toolCache.get(cacheKey);
           if (cached) return cached;
           try {
-            const data = await searchRestaurants(activeUser, args);
+            let data = await searchRestaurants(activeUser, args);
+            if (data.restaurants.length === 0 && args.query) {
+              data = await searchRestaurants(activeUser, {
+                ...args,
+                query: undefined,
+              });
+            }
             const topIds = data.restaurants.slice(0, 5).map((r) => r.id);
             const allowedVeg = allowedVegTypesForDiet(activeUser.diet);
-            const safeDishesByRest = new Map<string, Array<{ dishId: string; name: string; price: number; rating: number; vegType: string; jainFriendly: boolean }>>();
+            const safeDishesByRest = new Map<
+              string,
+              Array<{
+                dishId: string;
+                name: string;
+                price: number;
+                rating: number;
+                vegType: string;
+                jainFriendly: boolean;
+                allergens: string[];
+                prepMinutes: number;
+              }>
+            >();
 
             if (topIds.length > 0) {
               const previewDishes = await prisma.dish.findMany({
@@ -317,12 +335,12 @@ export async function POST(req: NextRequest) {
                   ...(activeUser.budget > 0 ? { price: { lte: activeUser.budget } } : {}),
                 },
                 orderBy: [{ rating: "desc" }, { price: "asc" }],
-                take: 60,
+                take: 80,
               });
               for (const d of previewDishes) {
                 if (!validateDishForUser(d, activeUser).allowed) continue;
                 const list = safeDishesByRest.get(d.restaurantId) ?? [];
-                if (list.length < 3) {
+                if (list.length < 5) {
                   list.push({
                     dishId: d.id,
                     name: sanitizeDescription(d.name),
@@ -330,6 +348,8 @@ export async function POST(req: NextRequest) {
                     rating: d.rating,
                     vegType: d.vegType,
                     jainFriendly: d.jainFriendly,
+                    allergens: d.allergens,
+                    prepMinutes: d.prepMinutes,
                   });
                   safeDishesByRest.set(d.restaurantId, list);
                 }
@@ -1546,21 +1566,19 @@ export async function POST(req: NextRequest) {
   const chatStartedAt = Date.now();
   if (!partnerCtx) {
     try {
-      const enrichmentPromise = Promise.all([
-        buildTasteDna(activeUser),
+      const [dna, foodCartRow, groceryCartCount] = await Promise.all([
+        Promise.race([
+          buildTasteDna(activeUser),
+          new Promise<null>((resolve) =>
+            setTimeout(() => resolve(null), body.voiceMode ? 800 : 1200),
+          ),
+        ]),
         prisma.cart.findUnique({
           where: { userId: activeUser.id },
           include: { _count: { select: { items: true } } },
         }),
         prisma.groceryCartItem.count({ where: { userId: activeUser.id } }),
       ]);
-      const enriched = body.voiceMode
-        ? await Promise.race([
-            enrichmentPromise,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 800)),
-          ])
-        : await enrichmentPromise;
-      const [dna, foodCartRow, groceryCartCount] = enriched ?? [null, null, 0];
       const dnaBlock = dna ? formatTasteDnaForPrompt(dna) : "";
       if (dnaBlock) extraContextSections.push(dnaBlock);
 

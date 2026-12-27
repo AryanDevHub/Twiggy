@@ -81,10 +81,29 @@ export async function searchRestaurants(
       ? getCityCenter(targetCity)
       : { lat: user.lat, lng: user.lng };
 
+  // Trusted server-controlled predicate for POST /api/eval/token sessions
+  // (never rely on mutable display name user.name as a scoping boundary).
+  const isEvalSession =
+    !user.email &&
+    !user.passwordHash &&
+    !user.isGuest &&
+    !user.isDemo &&
+    user.token.startsWith("tg_");
+
   const where: Prisma.RestaurantWhereInput = {
     city: { equals: targetCity, mode: "insensitive" },
     isDemo: false,
     isDemoTemplate: false,
+    isSuspended: false,
+    NOT: { name: { startsWith: "Staging " } },
+    ...(isEvalSession
+      ? {
+          AND: [
+            { id: { startsWith: "R" } },
+            { NOT: { id: { contains: "_" } } },
+          ],
+        }
+      : {}),
   };
 
   if (openOnly) {
@@ -230,7 +249,7 @@ export async function getMenu(
     },
   });
 
-  if (!restaurant || restaurant.isDemo || restaurant.isDemoTemplate) {
+  if (!restaurant || restaurant.isDemo || restaurant.isDemoTemplate || restaurant.isSuspended) {
     throw new CommerceError(
       "NOT_FOUND",
       `Restaurant "${restaurantId}" was not found.`,

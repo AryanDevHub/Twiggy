@@ -48,7 +48,8 @@ export async function GET(req: NextRequest) {
     }),
   ]);
 
-  const timeSlot = getTimeOfDaySlot();
+  const tzParam = searchParams.get("tz")?.trim() || "Asia/Kolkata";
+  const timeSlot = getTimeOfDaySlot(new Date(), tzParam);
   const weatherRe = getWeatherKeywordsForCategory(weather.category);
 
   const safe = candidates

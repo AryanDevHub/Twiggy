@@ -1,0 +1,44 @@
+{
+  "timestamp": "2026-12-27T16:47:24.431Z",
+  "total": 7,
+  "passed": 6,
+  "notExecuted": 1,
+  "failed": 0,
+  "checks": [
+    {
+      "id": "devanagari_digit_norm",
+      "status": "PASS",
+      "detail": "१५०० -> 1500"
+    },
+    {
+      "id": "multilingual_amount_parsing",
+      "status": "PASS",
+      "detail": "7/7 phrases parsed"
+    },
+    {
+      "id": "multilingual_intent_routing",
+      "status": "PASS",
+      "detail": "6/6 canonical intents matched"
+    },
+    {
+      "id": "tts_text_sanitization",
+      "status": "PASS",
+      "detail": "Your order is ready !"
+    },
+    {
+      "id": "tts_failure_honest_503",
+      "status": "PASS",
+      "detail": "Returns 503 TTS_UNAVAILABLE on provider failure"
+    },
+    {
+      "id": "browser_speech_fallback_wiring",
+      "status": "PASS",
+      "detail": "hi-IN/en-IN voice selection, cancel(), and text-mode fallback present"
+    },
+    {
+      "id": "physical_microphone_speech_in_en_hinglish_hi",
+      "status": "NOT EXECUTED",
+      "detail": "Requires physical microphone hardware in interactive browser session (manual checklist provided in FINAL_SUBMISSION_CANDIDATE.md)"
+    }
+  ]
+}

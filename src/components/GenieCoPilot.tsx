@@ -890,6 +890,13 @@ export function GenieCoPilot({
       URL.revokeObjectURL(audioUrlRef.current);
       audioUrlRef.current = null;
     }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore browser speechSynthesis errors
+      }
+    }
     setSpeaking(false);
     setVoiceActivity(null);
   }, []);
@@ -975,10 +982,45 @@ export function GenieCoPilot({
         return;
       }
       if (!blob) {
+        if (
+          typeof window !== "undefined" &&
+          "speechSynthesis" in window &&
+          typeof SpeechSynthesisUtterance !== "undefined"
+        ) {
+          const isDevanagari = /[\u0900-\u097F]/.test(nextItem.text);
+          const targetLang = isDevanagari ? "hi-IN" : "en-IN";
+          const voices = window.speechSynthesis.getVoices();
+          const matchedVoice =
+            voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ??
+            voices.find((v) =>
+              v.lang.toLowerCase().startsWith(isDevanagari ? "hi" : "en"),
+            );
+          if (matchedVoice || voices.length > 0) {
+            await new Promise<void>((resolve) => {
+              const utter = new SpeechSynthesisUtterance(nextItem.text);
+              utter.lang = targetLang;
+              if (matchedVoice) utter.voice = matchedVoice;
+              utter.onstart = () => {
+                if (seq === speechSeqRef.current) {
+                  setSpeaking(true);
+                  setVoiceActivity("Speaking (Browser Fallback)…");
+                }
+              };
+              utter.onend = () => resolve();
+              utter.onerror = () => resolve();
+              window.speechSynthesis.speak(utter);
+            });
+            isPlayingQueueRef.current = false;
+            if (seq === speechSeqRef.current) {
+              void playNextSpeechChunk(seq);
+            }
+            return;
+          }
+        }
         isPlayingQueueRef.current = false;
         if (speechQueueRef.current.length === 0) {
           setSpeaking(false);
-          setVoiceActivity("Voice audio unavailable — tap Replay to retry");
+          setVoiceActivity("Voice audio unavailable — text mode");
         } else {
           void playNextSpeechChunk(seq);
         }

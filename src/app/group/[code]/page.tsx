@@ -116,7 +116,7 @@ export default function GroupOrderPage() {
     void fetch(`/api/commerce/menu?restaurantId=${encodeURIComponent(group.restaurant.id)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { dishes?: MenuDish[] } | null) => {
-        if (d?.dishes) setMenu(d.dishes.filter((x) => x.isAvailable));
+        if (d?.dishes) setMenu(d.dishes.filter((x) => x.isAvailable !== false));
       })
       .catch(() => undefined);
   }, [group?.restaurant?.id]);

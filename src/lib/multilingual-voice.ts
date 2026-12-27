@@ -5,6 +5,7 @@ export type VoiceIntentType =
   | "SET_NUTRITION_GOAL"
   | "SEARCH_FOOD"
   | "ADD_TO_CART"
+  | "REMOVE_FROM_CART"
   | "VIEW_CART"
   | "PLACE_ORDER"
   | "NAVIGATE_APP"
@@ -16,6 +17,7 @@ export interface ResolvedVoiceIntent {
   amountInr?: number;
   goal?: "high_protein" | "calorie_deficit" | "balanced";
   diet?: "veg" | "jain" | "eggetarian" | "nonveg";
+  avoidAllergen?: string;
   confidence: "high" | "medium" | "low";
   needsClarification?: boolean;
 }
@@ -32,6 +34,8 @@ const ENGLISH_ONES: Record<string, number> = {
   eight: 8,
   nine: 9,
   ten: 10,
+  eleven: 11,
+  twelve: 12,
   fifteen: 15,
   twenty: 20,
   thirty: 30,
@@ -63,14 +67,62 @@ const HINDI_UNITS: Record<string, number> = {
   नौ: 9,
   das: 10,
   दस: 10,
+  gyarah: 11,
+  ग्यारह: 11,
+  barah: 12,
+  बारह: 12,
+  terah: 13,
+  तेरह: 13,
+  chaudah: 14,
+  चौदह: 14,
+  pandrah: 15,
+  पंद्रह: 15,
+  पन्द्रह: 15,
+  solah: 16,
+  सोलह: 16,
+  satrah: 17,
+  सत्रह: 17,
+  atharah: 18,
+  अठारह: 18,
+  unnis: 19,
+  उन्नीस: 19,
+  bees: 20,
+  बीस: 20,
+  pachees: 25,
+  पच्चीस: 25,
+  pachas: 50,
+  पचास: 50,
 };
 
+/** Converts Devanagari numerals (०-९) to ASCII digits (0-9). */
+export function normalizeDevanagariDigits(input: string): string {
+  return input.replace(/[०-९]/g, (ch) =>
+    String(ch.charCodeAt(0) - 0x0966),
+  );
+}
+
+function hasAnyKeyword(
+  text: string,
+  asciiWords: string[],
+  devanagariTerms: string[] = [],
+): boolean {
+  if (asciiWords.length > 0) {
+    const asciiRe = new RegExp(`\\b(?:${asciiWords.join("|")})\\b`, "i");
+    if (asciiRe.test(text)) return true;
+  }
+  for (const term of devanagariTerms) {
+    if (text.includes(term)) return true;
+  }
+  return false;
+}
+
 /**
- * Extracts a spoken/written rupee amount from digits, English number words,
- * or Hindi/Hinglish number words (e.g. "5000", "five thousand", "paanch hazaar", "पांच हजार").
+ * Extracts a spoken/written rupee amount from ASCII/Devanagari digits,
+ * English number words, or Hindi/Hinglish number phrases (e.g. "5000", "१५००",
+ * "panch hazaar", "पांच हजार", "पंद्रह सौ रुपये", "teen sau").
  */
 export function parseSpokenAmountInr(rawText: string): number | null {
-  const s = (rawText ?? "").trim();
+  const s = normalizeDevanagariDigits((rawText ?? "").trim());
   if (!s) return null;
 
   // 1. Explicit digits (supports ₹5,000 or 5000 or 5k)
@@ -87,38 +139,35 @@ export function parseSpokenAmountInr(rawText: string): number | null {
 
   const lower = s.toLowerCase();
 
-  // 2. Hindi/Hinglish number phrases ("paanch hazaar", "do sau", "पांच हजार")
-  const hindiThousand = lower.match(
-    /\b(ek|do|teen|chaar|char|paanch|panch|chhe|saat|aath|nau|das)\s+(?:hazaar|hazar)\b/i,
+  // 2. Special fractional Hindi hundred expressions ("dedh sau", "dhai sau")
+  if (/(?:dedh|डेढ़)\s*(?:sau|सौ)/i.test(s)) return 150;
+  if (/(?:dhai|ढाई)\s*(?:sau|सौ)/i.test(s)) return 250;
+  if (/(?:dedh|डेढ़)\s*(?:hazaar|hazar|हजार|हज़ार)/i.test(s)) return 1500;
+  if (/(?:dhai|ढाई)\s*(?:hazaar|hazar|हजार|हज़ार)/i.test(s)) return 2500;
+
+  // 3. Hindi/Hinglish number phrases ("paanch hazaar", "pandrah sau", "पंद्रह सौ")
+  const hindiKeys = Object.keys(HINDI_UNITS).join("|");
+  const hindiThousandRe = new RegExp(
+    `(?:^|\\s)(${hindiKeys})\\s*(?:hazaar|hazar|हजार|हज़ार)`,
+    "i",
   );
+  const hindiThousand = lower.match(hindiThousandRe) ?? s.match(hindiThousandRe);
   if (hindiThousand) {
-    const base = HINDI_UNITS[hindiThousand[1].toLowerCase()];
-    if (base) return base * 1000;
-  }
-  const devanagariThousand = s.match(
-    /(एक|दो|तीन|चार|पांच|पाँच|छह|सात|आठ|नौ|दस)\s*(?:हजार|हज़ार)/,
-  );
-  if (devanagariThousand) {
-    const base = HINDI_UNITS[devanagariThousand[1]];
+    const base = HINDI_UNITS[hindiThousand[1].toLowerCase()] ?? HINDI_UNITS[hindiThousand[1]];
     if (base) return base * 1000;
   }
 
-  const hindiHundred = lower.match(
-    /\b(ek|do|teen|chaar|char|paanch|panch|chhe|saat|aath|nau|das)\s+sau\b/i,
+  const hindiHundredRe = new RegExp(
+    `(?:^|\\s)(${hindiKeys})\\s*(?:sau|सौ)`,
+    "i",
   );
+  const hindiHundred = lower.match(hindiHundredRe) ?? s.match(hindiHundredRe);
   if (hindiHundred) {
-    const base = HINDI_UNITS[hindiHundred[1].toLowerCase()];
-    if (base) return base * 100;
-  }
-  const devanagariHundred = s.match(
-    /(एक|दो|तीन|चार|पांच|पाँच|छह|सात|आठ|नौ|दस)\s*सौ/,
-  );
-  if (devanagariHundred) {
-    const base = HINDI_UNITS[devanagariHundred[1]];
+    const base = HINDI_UNITS[hindiHundred[1].toLowerCase()] ?? HINDI_UNITS[hindiHundred[1]];
     if (base) return base * 100;
   }
 
-  // 3. English number words ("five thousand", "three hundred")
+  // 4. English number words ("five thousand", "three hundred")
   const engThousand = lower.match(
     /\b(one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty)\s+thousand\b/i,
   );
@@ -127,7 +176,7 @@ export function parseSpokenAmountInr(rawText: string): number | null {
     if (base) return base * 1000;
   }
   const engHundred = lower.match(
-    /\b(one|two|three|four|five|six|seven|eight|nine)\s+hundred\b/i,
+    /\b(one|two|three|four|five|six|seven|eight|nine|fifteen)\s+hundred\b/i,
   );
   if (engHundred) {
     const base = ENGLISH_ONES[engHundred[1].toLowerCase()];
@@ -145,107 +194,179 @@ export function resolveMultilingualVoiceIntent(
   utterance: string,
   recentMessages: Array<{ role?: string; content?: string }> = [],
 ): ResolvedVoiceIntent {
-  const s = (utterance ?? "").trim();
+  const s = normalizeDevanagariDigits((utterance ?? "").trim());
   const lower = s.toLowerCase();
   const amount = parseSpokenAmountInr(s);
-  const recentText = recentMessages
-    .slice(-4)
-    .map((m) => m.content ?? "")
-    .join(" ")
-    .toLowerCase();
+  const recentText = normalizeDevanagariDigits(
+    recentMessages
+      .slice(-4)
+      .map((m) => m.content ?? "")
+      .join(" ")
+      .toLowerCase(),
+  );
 
-  // Budget updates (explicit or contextual "5000 ka")
-  const explicitBudgetSignal =
-    /\b(budget|बजट|limit|kharch|spend)\b/i.test(s) &&
-    (/\b(increase|raise|set|make|update|change|badha|badhao|kar|karo|karna|rakh|rakho|बढ़ा|सेट|कर)\b/i.test(
-      s,
-    ) ||
-      amount !== null);
+  // Allergen avoidance check ("Peanut nahi hona chahiye", "मूंगफली मत डालना")
+  const allergenMatch = s.match(
+    /(peanut|peanuts|dairy|milk|gluten|soy|egg|shellfish|tree_nut|मूंगफली|दूध|ग्लूटेन)\s+(?:nahi|mat|free|without|avoid|नहीं|मत)/i,
+  );
+  const avoidAllergen = allergenMatch ? allergenMatch[1].toLowerCase() : undefined;
+
+  // Budget updates (explicit or contextual "5000 ka" / "मेरा बजट पंद्रह सौ रुपये कर दो")
+  const hasBudgetWord = hasAnyKeyword(
+    s,
+    ["budget", "limit", "kharch", "spend"],
+    ["बजट", "सीमा", "लिमिट", "खर्च"],
+  );
+  const hasBudgetVerb = hasAnyKeyword(
+    s,
+    ["increase", "raise", "set", "make", "update", "change", "badha", "badhao", "kar", "karo", "karna", "rakh", "rakho", "rakhna"],
+    ["बढ़ा", "सेट", "कर", "रख", "रुपये", "रुपए"],
+  );
+  const explicitBudgetSignal = hasBudgetWord && (hasBudgetVerb || amount !== null);
+
   const contextualBudgetShortcut =
     amount !== null &&
-    /\b(ka|rupees?|rs\.?|inr|का|रुपये)\b/i.test(s) &&
-    /\b(budget|बजट|limit|500|5000)\b/i.test(recentText) &&
-    !/\b(order|cart|add|dish|biryani|paneer)\b/i.test(lower);
+    hasAnyKeyword(s, ["ka", "rupees?", "rs\\.?", "inr"], ["का", "रुपये", "रुपए"]) &&
+    hasAnyKeyword(recentText, ["budget", "limit", "500", "5000"], ["बजट", "लिमिट"]) &&
+    !hasAnyKeyword(lower, ["order", "cart", "add", "dish", "biryani", "paneer"], ["ऑर्डर", "कार्ट"]);
 
   if (explicitBudgetSignal || contextualBudgetShortcut) {
     return {
       intent: "UPDATE_BUDGET",
       amountInr: amount ?? undefined,
+      avoidAllergen,
       confidence: amount ? "high" : "medium",
       needsClarification: amount === null,
     };
   }
 
-  if (/\b(meal plan|plan my day|full day|pure din|दिन का प्लान|डाइट प्लान)\b/i.test(s)) {
-    const goal = /\b(protein|प्रोटीन|high[- ]protein)\b/i.test(s)
+  // Pre-confirmation cart/total preview ("Order confirm karne se pehle total batao")
+  if (
+    hasAnyKeyword(
+      s,
+      ["view cart", "show cart", "my cart", "open cart", "cart dikhao", "total batao", "preview", "se pehle total"],
+      ["कार्ट", "टोटल बताओ", "कुल राशि"],
+    )
+  ) {
+    return { intent: "VIEW_CART", avoidAllergen, confidence: "high" };
+  }
+
+  // Remove item from cart ("Isko hata do", "इसे हटा दो")
+  if (
+    hasAnyKeyword(s, ["remove", "delete", "hata", "hatao", "nikalo"], ["हटा", "निकालो"])
+  ) {
+    return { intent: "REMOVE_FROM_CART", avoidAllergen, confidence: "high" };
+  }
+
+  if (
+    hasAnyKeyword(
+      s,
+      ["meal plan", "plan my day", "full day", "pure din"],
+      ["दिन का प्लान", "डाइट प्लान", "मील प्लान"],
+    )
+  ) {
+    const goal = hasAnyKeyword(s, ["protein", "high[- ]protein"], ["प्रोटीन"])
       ? "high_protein"
-      : /\b(deficit|weight loss|low cal|kam calorie)\b/i.test(s)
+      : hasAnyKeyword(s, ["deficit", "weight loss", "low cal", "kam calorie"], ["वजन कम"])
         ? "calorie_deficit"
         : undefined;
     return {
       intent: "GET_MEAL_PLAN",
       amountInr: amount ?? undefined,
       goal,
+      avoidAllergen,
       confidence: "high",
     };
   }
 
-  if (/\b(veg|jain|eggetarian|non[- ]?veg|pure veg|शाकाहारी|जैन)\b/i.test(s) &&
-      /\b(change|switch|make me|set|diet|preference|kar do|बदल)\b/i.test(s)) {
-    const diet = /\bjain|जैन\b/i.test(s)
+  if (
+    hasAnyKeyword(s, ["veg", "jain", "eggetarian", "non[- ]?veg", "pure veg"], ["शाकाहारी", "जैन"]) &&
+    hasAnyKeyword(s, ["change", "switch", "make me", "set", "diet", "preference", "kar do"], ["बदल", "कर दो"])
+  ) {
+    const diet = /jain|जैन/i.test(s)
       ? "jain"
-      : /\bnon[- ]?veg\b/i.test(s)
+      : /non[- ]?veg/i.test(s)
         ? "nonveg"
-        : /\begg/i.test(s)
+        : /egg/i.test(s)
           ? "eggetarian"
           : "veg";
-    return { intent: "CHANGE_DIETARY_PREFERENCE", diet, confidence: "high" };
+    return { intent: "CHANGE_DIETARY_PREFERENCE", diet, avoidAllergen, confidence: "high" };
   }
 
-  if (/\b(high[- ]protein|protein|calorie deficit|balanced|प्रोटीन)\b/i.test(s) &&
-      /\b(goal|mode|priorit|focus|target|rakho|set|चाहिए)\b/i.test(s)) {
-    const goal = /\b(protein|प्रोटीन)\b/i.test(s)
+  if (
+    hasAnyKeyword(s, ["high[- ]protein", "protein", "calorie deficit", "balanced"], ["प्रोटीन"]) &&
+    hasAnyKeyword(s, ["goal", "mode", "priorit", "focus", "target", "rakho", "set"], ["चाहिए", "रखो"])
+  ) {
+    const goal = hasAnyKeyword(s, ["protein"], ["प्रोटीन"])
       ? "high_protein"
-      : /\b(deficit|weight loss)\b/i.test(s)
+      : /deficit|weight loss/i.test(s)
         ? "calorie_deficit"
         : "balanced";
-    return { intent: "SET_NUTRITION_GOAL", goal, confidence: "high" };
+    return { intent: "SET_NUTRITION_GOAL", goal, avoidAllergen, confidence: "high" };
   }
 
-  if (/\b(place order|checkout|confirm order|order kar|ऑर्डर कर)\b/i.test(s)) {
-    return { intent: "PLACE_ORDER", confidence: "high" };
+  if (
+    hasAnyKeyword(
+      s,
+      ["place order", "checkout", "confirm order", "order kar", "order place"],
+      ["ऑर्डर कर", "ऑर्डर कन्फर्म"],
+    )
+  ) {
+    return { intent: "PLACE_ORDER", avoidAllergen, confidence: "high" };
   }
 
-  if (/\b(view cart|show cart|my cart|open cart|cart dikhao|कार्ट)\b/i.test(s)) {
-    return { intent: "VIEW_CART", confidence: "high" };
+  if (
+    hasAnyKeyword(s, ["add", "daal", "daalo", "order"], ["डालो", "जोड़ो", "मंगाओ"]) &&
+    (hasAnyKeyword(
+      s,
+      ["cart", "second", "first", "third", "last", "dusra", "pehla", "wahi", "this", "that", "option"],
+      ["वाला", "कार्ट"],
+    ) ||
+      hasAnyKeyword(
+        s,
+        ["paneer", "dosa", "biryani", "dal", "roti", "naan", "thali", "dish"],
+        ["पनीर", "डोसा", "बिरयानी", "दाल", "रोटी", "नान"],
+      ))
+  ) {
+    return { intent: "ADD_TO_CART", avoidAllergen, confidence: "high" };
   }
 
-  if (/\b(add|daal|daalo|डालो|जोड़ो)\b/i.test(s) &&
-      (/\b(cart|second|first|third|last|dusra|pehla|wahi|this|that|option|वाला)\b/i.test(s) ||
-        /\b(paneer|dosa|biryani|dal|roti)\b/i.test(s))) {
-    return { intent: "ADD_TO_CART", confidence: "high" };
-  }
-
-  if (/\b(track|status|latest order|pichla order|kahan|कहाँ|ऑर्डर स्टेटस)\b/i.test(s)) {
+  if (
+    hasAnyKeyword(
+      s,
+      ["track", "status", "latest order", "pichla order", "kahan"],
+      ["कहाँ", "ऑर्डर स्टेटस"],
+    )
+  ) {
     return { intent: "QUERY_ORDER", confidence: "high" };
   }
 
-  if (/\b(open|go to|navigate|switch to|kholo|दिखाओ|खोलो)\b/i.test(s) &&
-      /\b(analytics|orders|menu|earnings|settlements|reviews|profile|grocery|home|settings|डैशबोर्ड|प्रोफ़ाइल|एनालिटिक्स)\b/i.test(
-        s,
-      )) {
+  if (
+    hasAnyKeyword(s, ["open", "go to", "navigate", "switch to", "kholo"], ["दिखाओ", "खोलो"]) &&
+    hasAnyKeyword(
+      s,
+      ["analytics", "orders", "menu", "earnings", "settlements", "reviews", "profile", "grocery", "home", "settings"],
+      ["डैशबोर्ड", "प्रोफ़ाइल", "एनालिटिक्स"],
+    )
+  ) {
     return { intent: "NAVIGATE_APP", confidence: "high" };
   }
 
-  if (/\b(find|search|show|dikhao|chahiye|under|sasta|cheaper|protein|paneer|restaurants?|खोजो|दिखाओ)\b/i.test(
-    s,
-  )) {
+  if (
+    hasAnyKeyword(
+      s,
+      ["find", "search", "show", "dikhao", "chahiye", "under", "sasta", "cheaper", "protein", "paneer", "restaurants?"],
+      ["खोजो", "दिखाओ", "चाहिए"],
+    ) ||
+    Boolean(avoidAllergen)
+  ) {
     return {
       intent: "SEARCH_FOOD",
       amountInr: amount ?? undefined,
+      avoidAllergen,
       confidence: "high",
     };
   }
 
-  return { intent: "GENERAL_CONVERSATION", confidence: "medium" };
+  return { intent: "GENERAL_CONVERSATION", avoidAllergen, confidence: "medium" };
 }

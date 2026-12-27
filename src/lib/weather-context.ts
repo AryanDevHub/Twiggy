@@ -21,8 +21,25 @@ const globalWeather = globalThis as unknown as {
   __twiggyWeatherCache?: Map<string, { at: number; data: ContextualWeatherSnapshot }>;
 };
 
-export function getTimeOfDaySlot(date = new Date()): TimeOfDaySlot {
-  const hour = date.getHours();
+export function getTimeOfDaySlot(
+  date = new Date(),
+  timeZone = "Asia/Kolkata",
+): TimeOfDaySlot {
+  let hour = date.getHours();
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      hour: "numeric",
+      hour12: false,
+      timeZone,
+    }).formatToParts(date);
+    const hourStr = parts.find((p) => p.type === "hour")?.value;
+    const parsed = hourStr ? Number(hourStr) : NaN;
+    if (Number.isFinite(parsed)) {
+      hour = parsed === 24 ? 0 : parsed;
+    }
+  } catch {
+    // Fall back to local Date hours if invalid timeZone is supplied
+  }
   if (hour >= 5 && hour < 11) {
     return {
       slot: "morning",

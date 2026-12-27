@@ -166,6 +166,11 @@ function getOrSpawnPersistentWorker(
   const child = spawn(pythonExe, [workerScript, "--server"], {
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONUTF8: "1",
+      PYTHONIOENCODING: "utf-8",
+    },
   });
 
   const state: PersistentWorkerState = {

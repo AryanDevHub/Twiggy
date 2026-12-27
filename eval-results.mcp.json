@@ -1,0 +1,52 @@
+{
+  "timestamp": "2026-12-27T15:21:04.695Z",
+  "total": 9,
+  "passed": 9,
+  "results": [
+    {
+      "name": "unauthenticated_mcp_rejected",
+      "passed": true,
+      "detail": "HTTP 401"
+    },
+    {
+      "name": "tools_list_8_tools",
+      "passed": true,
+      "detail": "Found 8"
+    },
+    {
+      "name": "invalid_negative_qty_rejected",
+      "passed": true,
+      "detail": "Rejected negative quantity"
+    },
+    {
+      "name": "closed_restaurant_blocked",
+      "passed": true,
+      "detail": "Blocked closed restaurant dish"
+    },
+    {
+      "name": "cart_tamper_after_preview_rejected",
+      "passed": true,
+      "detail": "Rejected CART_HASH_MISMATCH"
+    },
+    {
+      "name": "concurrent_place_order_single_winner",
+      "passed": true,
+      "detail": "wins=1, losses=1"
+    },
+    {
+      "name": "confirmation_replay_rejected",
+      "passed": true,
+      "detail": "Rejected reused confirmation"
+    },
+    {
+      "name": "cross_user_order_isolation",
+      "passed": true,
+      "detail": "User B blocked from tracking/cancelling User A order"
+    },
+    {
+      "name": "owner_track_and_cancel",
+      "passed": true,
+      "detail": "Order cmy5zwi1l000aui2c4q6vd2cu tracked & cancelled"
+    }
+  ]
+}

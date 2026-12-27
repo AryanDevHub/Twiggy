@@ -135,3 +135,30 @@ npm run eval -- --mode=guardrails
 .venv/Scripts/python.exe -m unittest discover -s tts_service -p "test_*.py" -v
 npm run build
 ```
+
+---
+
+## Live Demo, Judge Entry Points & MCP Connection
+
+- **Live Deployment:** https://twiggy-rust.vercel.app (Vercel `dub1` / Ireland, co-located with Supabase `eu-west-1`)
+- **Customer Guest Demo:** `https://twiggy-rust.vercel.app/login` → **Continue as Guest User** (`/guest/customer`)
+- **Restaurant Partner Demo:** `https://twiggy-rust.vercel.app/login` → **Continue as Guest Restaurant** (`/partner/apply?demo=1` → `/partner?demo=1`, isolated session sandbox — simulated ledger/orders, no real payouts)
+- **Admin Approvals Console:** `/admin/partners` (RBAC-protected `PLATFORM_ADMIN` only)
+- **MCP Endpoint (Streamable HTTP):** `https://twiggy-rust.vercel.app/mcp` (alias `/api/mcp`)
+
+```bash
+# Issue an isolated eval Bearer token
+curl -s -X POST https://twiggy-rust.vercel.app/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
+### Known Limitations
+
+- **Server-side Edge TTS on Vercel:** Vercel Node.js serverless does not bundle a Python runtime, so `/api/voice/synthesize` returns `503 TTS_UNAVAILABLE` and `GenieCoPilot.tsx` automatically falls back to browser-native `window.speechSynthesis` (`hi-IN` / `en-IN`) or `"Voice audio unavailable — text mode"`.
+- **Simulated Payments & Partner Settlements:** Demo wallet, payment intents, and partner withdrawal/settlement ledger entries are simulated for evaluation — no real money moves.
+- **Physical Microphone E2E:** Automated CI covers NLU, TTS worker, and browser fallback wiring; physical microphone speech-in requires manual testing in Chrome.
+
+### Honest AI Usage Log
+
+This project was engineered with assistance from **Google Antigravity** (codebase audits, Prisma migrations, TypeScript/Next.js implementation, security hardening, Playwright E2E, MCP SDK verification, and documentation) and **ChatGPT** (early architectural brainstorming and rubric review). All safety guarantees (diet/allergen blocks, closed-restaurant blocking, SHA-256 confirmation lock, RBAC, and prompt-injection sanitization) are enforced deterministically in server-side TypeScript and PostgreSQL — never solely in LLM prompts.

@@ -1,0 +1,27 @@
+{
+  "timestamp": "2026-12-27T16:04:27.637Z",
+  "total": 4,
+  "passed": 4,
+  "checks": [
+    {
+      "name": "three_independent_sessions_authenticated",
+      "passed": true,
+      "detail": "A, B, C provisioned"
+    },
+    {
+      "name": "shared_link_joined_by_3_browsers",
+      "passed": true,
+      "detail": "Joined GRP-DFB1E174"
+    },
+    {
+      "name": "participant_contributions_visible_across_sessions",
+      "passed": true,
+      "detail": "GroupHostA visible in B"
+    },
+    {
+      "name": "host_only_preview_and_place_via_ui",
+      "passed": true,
+      "detail": "Order placed for GRP-DFB1E174"
+    }
+  ]
+}

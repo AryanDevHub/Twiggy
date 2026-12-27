@@ -95,8 +95,13 @@ Every tool invocation in the Web UI emits structured telemetry to the **Guardrai
 
 ---
 
-## 6. Group Ordering & Contextual Intelligence
+## 7. Group Ordering, Contextual Intelligence & Trade-offs
 
 - **Group Orders (`GroupOrder`, `GroupOrderParticipant`, `GroupOrderItem`):** Backed by `src/lib/group-orders.ts` and `prisma/sql/stage4_group_orders.sql`. Each item added by a participant is validated against that participant's `diet` and `allergens` via `validateDishForUser`. Only the item owner or host may edit/remove an item (`403 FORBIDDEN` otherwise). Only the host may invoke `previewGroupOrder` and `placeGroupOrder`, which binds a 5-minute SHA-256 `OrderConfirmation` over the exact group cart hash and atomically consumes it inside a Prisma transaction.
-- **Contextual Recommendations (`src/lib/weather-context.ts`):** Uses Open-Meteo current weather with a 2.5-second abort timeout and 15-minute in-memory cache, falling back transparently to `source: "time-only-fallback"` if the external API is unreachable.
+- **Contextual Recommendations (`src/lib/weather-context.ts`):** Uses Open-Meteo current weather with a 2.5-second abort timeout and 15-minute in-memory cache, falling back transparently to `source: "time-only-fallback"` if the external API is unreachable. Time-of-day slots use `Intl.DateTimeFormat` with `Asia/Kolkata` (or `?tz=`) rather than the server's UTC clock.
 - **Chat Latency & Timeout Hardening (`src/app/api/chat/route.ts`):** Per-request `toolCache` deduplicates `search_restaurants` and `get_menu` calls, `search_restaurants` embeds batched `topSafeDishes`, `streamText` is bounded to `maxSteps: 4` with a 45-second `AbortSignal.timeout`, and ambiguous empty-cart requests (`"make it two"`) short-circuit deterministically without redundant tool loops.
+- **Dataset Scoping (`src/lib/commerce.ts`):** Official dataset isolation (`R001`–`R120`) for `POST /api/eval/token` sessions uses a server-controlled predicate (`!user.email && !user.passwordHash && !user.isGuest && !user.isDemo && user.token.startsWith("tg_")`), never a mutable display name.
+- **Engineering Trade-offs & Known Limitations:**
+  - Single-region Vercel (`dub1`) co-located with Supabase `eu-west-1` keeps deployed DB latency low, whereas local development runners in India experience higher WAN RTT to Ireland.
+  - External Python Edge TTS runs locally for studio-grade voices, while Vercel serverless cleanly returns `503 TTS_UNAVAILABLE` and delegates to browser-native `speechSynthesis` (`hi-IN` / `en-IN`) so commerce is never blocked.
+  - Cryptographic `confirmation_id` proves cart integrity, user binding, freshness (5m TTL), and single-use consumption; in external MCP clients, human approval semantics rely on the calling assistant honoring the two-step `preview_order` → user confirmation → `place_order` protocol.
