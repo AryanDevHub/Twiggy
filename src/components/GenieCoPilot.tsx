@@ -665,6 +665,7 @@ export function GenieCoPilot({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
+  const serverTtsUnavailableRef = useRef(false);
   const speechSeqRef = useRef<number>(0);
   const manualStopRef = useRef<boolean>(false);
   const continuousRestartTimerRef = useRef<number | null>(null);
@@ -1118,26 +1119,32 @@ export function GenieCoPilot({
         }
       }
 
-      const promise = fetch("/api/voice/synthesize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: clean,
-          voice: SINGLE_TTS_VOICE,
-          rate: "+0%",
-        }),
-        signal,
-      })
-        .then((res) => {
-          if (!res.ok) return null;
-          if (turnId) {
-            latencyRecorderRef.current.mark(turnId, {
-              firstAudioBytesAt: performance.now(),
-            });
-          }
-          return res.blob();
-        })
-        .catch(() => null);
+      const promise = serverTtsUnavailableRef.current
+        ? Promise.resolve(null)
+        : fetch("/api/voice/synthesize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text: clean,
+              voice: SINGLE_TTS_VOICE,
+              rate: "+0%",
+            }),
+            signal,
+          })
+            .then((res) => {
+              if (res.status === 503) {
+                serverTtsUnavailableRef.current = true;
+                return null;
+              }
+              if (!res.ok) return null;
+              if (turnId) {
+                latencyRecorderRef.current.mark(turnId, {
+                  firstAudioBytesAt: performance.now(),
+                });
+              }
+              return res.blob();
+            })
+            .catch(() => null);
 
       speechQueueRef.current.push({ text: clean, promise });
       if (!isPlayingQueueRef.current) {
@@ -1165,21 +1172,29 @@ export function GenieCoPilot({
       ttsAbortRef.current = controller;
       setVoiceActivity("Generating natural voice…");
 
-      const promise = fetch("/api/voice/synthesize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: clean,
-          voice: SINGLE_TTS_VOICE,
-          rate: "+0%",
-        }),
-        signal: controller.signal,
-      })
-        .then((res) => (res.ok ? res.blob() : null))
-        .catch((err) => {
-          if (err instanceof Error && err.name === "AbortError") return null;
-          return null;
-        });
+      const promise = serverTtsUnavailableRef.current
+        ? Promise.resolve(null)
+        : fetch("/api/voice/synthesize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text: clean,
+              voice: SINGLE_TTS_VOICE,
+              rate: "+0%",
+            }),
+            signal: controller.signal,
+          })
+            .then((res) => {
+              if (res.status === 503) {
+                serverTtsUnavailableRef.current = true;
+                return null;
+              }
+              return res.ok ? res.blob() : null;
+            })
+            .catch((err) => {
+              if (err instanceof Error && err.name === "AbortError") return null;
+              return null;
+            });
 
       speechQueueRef.current.push({ text: clean, promise });
       await playNextSpeechChunk(seq);
