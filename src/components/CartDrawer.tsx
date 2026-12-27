@@ -472,8 +472,25 @@ export function CartDrawer({
 
               {tab === "orders" && (
                 <div className="space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Link
+                      href="/orders"
+                      onClick={onClose}
+                      className="flex-1 rounded-xl bg-[#282C3F] px-3 py-2.5 text-center text-xs font-bold text-white transition hover:bg-[#EA580C]"
+                    >
+                      Live Driver Map →
+                    </Link>
+                    <Link
+                      href="/orders?tab=history"
+                      onClick={onClose}
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[#FAF8F5] px-3 py-2.5 text-xs font-semibold text-[#1C1917] transition hover:border-[#EA580C] hover:text-[#EA580C]"
+                    >
+                      History
+                    </Link>
+                  </div>
+
                   {orders.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-20 text-center">
+                    <div className="flex flex-col items-center justify-center py-14 text-center">
                       <Package className="mb-3 h-10 w-10 text-[#78716C]/50" />
                       <p className="font-serif text-xl font-medium text-[#1C1917]">
                         No orders yet
@@ -487,6 +504,9 @@ export function CartDrawer({
                       const stepIdx = ORDER_STEPS.findIndex(
                         (s) => s.key === order.status,
                       );
+                      const isActive =
+                        order.status !== "DELIVERED" &&
+                        order.status !== "CANCELLED";
                       const cancellable =
                         order.status === "PLACED" ||
                         order.status === "CONFIRMED" ||
@@ -550,6 +570,16 @@ export function CartDrawer({
                                 : `ETA ${order.remainingEtaMinutes} min`}
                             </span>
                           </div>
+
+                          {isActive && (
+                            <Link
+                              href={`/orders?orderId=${encodeURIComponent(order.order_id)}`}
+                              onClick={onClose}
+                              className="flex w-full items-center justify-center rounded-xl bg-[#EA580C] py-2 text-xs font-bold text-white transition hover:bg-[#C2410C]"
+                            >
+                              Track Driver on Map →
+                            </Link>
+                          )}
 
                           {cancellable && (
                             <button

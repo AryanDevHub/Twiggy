@@ -39,6 +39,8 @@ function describeRoute(pathname: string): string {
     return "Genie Grocery Storefront (browsing 10-min pantry & recipe ingredients)";
   if (pathname.startsWith("/checkout"))
     return "Unified Checkout Page (reviewing food + grocery bill, coupons, UPI/Card/COD/Wallet payment, or tracking rider)";
+  if (pathname.startsWith("/orders"))
+    return "Your Orders & Order History Page (tracking live active orders on Indiranagar driver map, or reviewing delivered/cancelled records)";
   if (pathname.startsWith("/profile"))
     return "Taste DNA & Personal Intelligence Profile";
   if (pathname.startsWith("/login"))

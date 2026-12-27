@@ -6,6 +6,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   ChevronDown,
   MapPin,
+  Package,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -362,6 +363,16 @@ export function MarketplaceNavbar({
           >
             <ShoppingBasket className="h-4 w-4" strokeWidth={2} />
             <span>Grocery</span>
+          </Link>
+
+          {/* Your Orders & Order History Link */}
+          <Link
+            href="/orders"
+            title="Your Orders & History"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] px-3 py-2 text-xs font-semibold text-[#57534E] transition-colors hover:border-[#EA580C] hover:text-[#EA580C]"
+          >
+            <Package className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>Orders</span>
           </Link>
 
           {/* Profile & Taste DNA Link */}
