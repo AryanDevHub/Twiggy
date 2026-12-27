@@ -1,5 +1,10 @@
 import { validateDishForUser } from "@/lib/policy";
 import { estimateDishNutrition } from "@/lib/intelligence";
+import {
+  computeUnifiedTotals,
+  DELIVERY_FEE_PER_KITCHEN_INR,
+  inrToPaise,
+} from "@/lib/pricing";
 import type { Diet, VegType } from "@prisma/client";
 import type { StructuredIntent } from "./intent";
 import type { ReferenceResolution } from "./state";
@@ -72,32 +77,21 @@ export function computeExactPayable(
   payableTotalInr: number;
   uniqueRestaurantCount: number;
 } {
-  if (dishes.length === 0) {
-    return {
-      subtotalInr: 0,
-      taxInr: 0,
-      deliveryFeeInr: 0,
-      discountInr: 0,
-      payableTotalInr: 0,
-      uniqueRestaurantCount: 0,
-    };
-  }
-  const subtotalInr = dishes.reduce((s, d) => s + d.price, 0);
-  const taxInr = Math.round(subtotalInr * TAX_RATE);
-  const uniqueRestaurantCount = new Set(dishes.map((d) => d.restaurantId)).size;
-  const deliveryFeeInr = uniqueRestaurantCount * DELIVERY_FEE_PER_RESTAURANT;
-  const safeDiscount = Math.max(0, Math.min(discountInr, subtotalInr));
-  const payableTotalInr = Math.max(
-    0,
-    subtotalInr + taxInr + deliveryFeeInr - safeDiscount,
+  const unified = computeUnifiedTotals(
+    dishes.map((d) => ({
+      restaurantId: d.restaurantId,
+      basePriceInr: d.price,
+      quantity: 1,
+    })),
+    { discountPaise: inrToPaise(discountInr) },
   );
   return {
-    subtotalInr,
-    taxInr,
-    deliveryFeeInr,
-    discountInr: safeDiscount,
-    payableTotalInr,
-    uniqueRestaurantCount,
+    subtotalInr: unified.subtotalInr,
+    taxInr: unified.taxInr,
+    deliveryFeeInr: unified.deliveryFeeInr,
+    discountInr: unified.discountInr,
+    payableTotalInr: unified.totalPayableInr,
+    uniqueRestaurantCount: unified.uniqueRestaurantCount,
   };
 }
 
@@ -247,11 +241,18 @@ export function planOptimalMealCombo(input: {
   let bestPayable = Infinity;
   let visited = 0;
   const MAX_NODES = 1200;
+  const DEADLINE_MS = 120;
+  const optStart = Date.now();
+  let timedOut = false;
 
   const chosen: PlannableDish[] = [];
 
   const dfs = (idx: number, runningSubtotal: number) => {
     if (visited >= MAX_NODES) return;
+    if ((visited & 63) === 0 && Date.now() - optStart > DEADLINE_MS) {
+      timedOut = true;
+      return;
+    }
     visited += 1;
 
     if (idx === input.participants.length) {
@@ -353,7 +354,7 @@ export function planOptimalMealCombo(input: {
     maxEtaMinutes: Math.max(...finalDishes.map((d) => d.etaMinutes)),
     budgetInr: input.budgetInr,
     blockingConstraints: [],
-    explanation: `Optimized ${selections.length}-item combo across ${totals.uniqueRestaurantCount} ${totals.uniqueRestaurantCount === 1 ? "kitchen" : "kitchens"} for ₹${totals.payableTotalInr} payable (items ₹${totals.subtotalInr} + GST ₹${totals.taxInr} + delivery ₹${totals.deliveryFeeInr}${totals.discountInr > 0 ? ` - discount ₹${totals.discountInr}` : ""}).`,
+    explanation: `Optimized ${selections.length}-item combo across ${totals.uniqueRestaurantCount} ${totals.uniqueRestaurantCount === 1 ? "kitchen" : "kitchens"} for ₹${totals.payableTotalInr} payable (items ₹${totals.subtotalInr} + GST ₹${totals.taxInr} + delivery ₹${totals.deliveryFeeInr}${totals.discountInr > 0 ? ` - discount ₹${totals.discountInr}` : ""}).${timedOut || visited >= MAX_NODES ? " (Bounded heuristic search — best feasible candidate found within budget.)" : ""}`,
     relaxableSoftPreferences: [],
     disclaimer,
   };

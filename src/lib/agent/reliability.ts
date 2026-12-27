@@ -241,3 +241,158 @@ export function validateGroundedClaims(
     violations,
   };
 }
+
+/**
+ * Wraps a Vercel AI SDK Data Stream with 0ms-delay pass-through grounding verification.
+ * - Normal harmless text streams immediately with zero buffering delay.
+ * - Tracks authoritative tool outcomes (`a:...`) emitted during the stream.
+ * - At stream completion, runs `validateGroundedClaims()`. If unconstrained model
+ *   text fabricated an order confirmation or fake Order ID, appends an explicit
+ *   authoritative verification warning directly to the stream.
+ * - On stream error/interruption, emits an honest incomplete-response notice.
+ */
+export function createGroundedResponseStream(
+  source: ReadableStream<Uint8Array>,
+  opts?: {
+    initialEvidence?: Partial<GroundingEvidence>;
+    onFinish?: (result: {
+      assistantText: string;
+      evidence: GroundingEvidence;
+      validation: GroundingValidationResult;
+      interrupted: boolean;
+    }) => void;
+  },
+): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const evidence: GroundingEvidence = {
+    placedOrderIds: [...(opts?.initialEvidence?.placedOrderIds ?? [])],
+    trackedOrderIds: [...(opts?.initialEvidence?.trackedOrderIds ?? [])],
+    previewConfirmed: Boolean(opts?.initialEvidence?.previewConfirmed),
+    verifiedTotalsInr: [...(opts?.initialEvidence?.verifiedTotalsInr ?? [])],
+    verifiedDishIds: [...(opts?.initialEvidence?.verifiedDishIds ?? [])],
+    verifiedRestaurantIds: [...(opts?.initialEvidence?.verifiedRestaurantIds ?? [])],
+  };
+
+  let lineBuf = "";
+  let assistantText = "";
+  const reader = source.getReader();
+
+  const inspectLine = (line: string) => {
+    if (line.startsWith("0:")) {
+      try {
+        const chunk = JSON.parse(line.slice(2));
+        if (typeof chunk === "string") assistantText += chunk;
+      } catch {
+        // ignore malformed chunk
+      }
+    } else if (line.startsWith("a:")) {
+      try {
+        const parsed = JSON.parse(line.slice(2)) as {
+          result?: {
+            ok?: boolean;
+            order?: { order_id?: string; orders?: Array<{ order_id?: string; totalAmount?: number }>; totalAmount?: number };
+            tracking?: { order_id?: string; totalAmount?: number };
+            preview?: { confirmation_id?: string; summary?: { totalAmount?: number } };
+          };
+        };
+        const r = parsed?.result;
+        if (!r || !r.ok) return;
+        if (r.order?.order_id) {
+          evidence.placedOrderIds.push(r.order.order_id);
+          if (typeof r.order.totalAmount === "number") {
+            evidence.verifiedTotalsInr.push(r.order.totalAmount);
+          }
+        }
+        if (Array.isArray(r.order?.orders)) {
+          for (const sub of r.order.orders) {
+            if (sub.order_id) evidence.placedOrderIds.push(sub.order_id);
+            if (typeof sub.totalAmount === "number") {
+              evidence.verifiedTotalsInr.push(sub.totalAmount);
+            }
+          }
+        }
+        if (r.tracking?.order_id) {
+          evidence.trackedOrderIds.push(r.tracking.order_id);
+          if (typeof r.tracking.totalAmount === "number") {
+            evidence.verifiedTotalsInr.push(r.tracking.totalAmount);
+          }
+        }
+        if (r.preview?.confirmation_id) {
+          evidence.previewConfirmed = true;
+          if (typeof r.preview.summary?.totalAmount === "number") {
+            evidence.verifiedTotalsInr.push(r.preview.summary.totalAmount);
+          }
+        }
+      } catch {
+        // ignore malformed tool result line
+      }
+    }
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (lineBuf.trim()) inspectLine(lineBuf);
+          const validation = validateGroundedClaims(assistantText, evidence);
+          if (!validation.grounded) {
+            const warning = `\n\n⚠️ *Verification notice: I could not verify an order placement matching that statement against the database. Please check **Your Orders** (/orders) before assuming an order was placed.*`;
+            controller.enqueue(encoder.encode(`0:${JSON.stringify(warning)}\n`));
+          }
+          opts?.onFinish?.({
+            assistantText,
+            evidence,
+            validation,
+            interrupted: false,
+          });
+          controller.close();
+          return;
+        }
+
+        // 0ms pass-through
+        controller.enqueue(value);
+        lineBuf += decoder.decode(value, { stream: true });
+        const lines = lineBuf.split(/\r?\n/);
+        lineBuf = lines.pop() ?? "";
+        for (const l of lines) inspectLine(l);
+      } catch {
+        const notice = `\n\n⚠️ *Response was interrupted before finishing. Please check your cart or **Your Orders** (/orders) before retrying any order action.*`;
+        controller.enqueue(encoder.encode(`0:${JSON.stringify(notice)}\n`));
+        controller.enqueue(
+          encoder.encode(
+            `e:${JSON.stringify({ finishReason: "error", isContinued: false })}\n`,
+          ),
+        );
+        opts?.onFinish?.({
+          assistantText,
+          evidence,
+          validation: validateGroundedClaims(assistantText, evidence),
+          interrupted: true,
+        });
+        controller.close();
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/**
+ * Reconciles uncertain write outcomes (e.g., lost network response after timeout)
+ * directly against authoritative database rows BEFORE deciding whether to retry.
+ */
+export async function reconcileUncertainOrderOutcome(
+  findRecentOrder: () => Promise<{ id: string; status: string; totalAmount: number } | null>,
+): Promise<
+  | { status: "FOUND_PLACED"; order: { id: string; status: string; totalAmount: number } }
+  | { status: "NOT_PLACED_SAFE_TO_PREVIEW" }
+> {
+  const existing = await findRecentOrder();
+  if (existing) {
+    return { status: "FOUND_PLACED", order: existing };
+  }
+  return { status: "NOT_PLACED_SAFE_TO_PREVIEW" };
+}

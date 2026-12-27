@@ -77,6 +77,8 @@ export const StructuredIntentSchema = z.object({
     .default({}),
   groupParticipants: z.array(GroupParticipantConstraintSchema).default([]),
   requestedMutations: z.array(z.string()).default([]),
+  preferenceScope: z.enum(["temporary", "permanent"]).default("temporary"),
+  isNegatedCommand: z.boolean().default(false),
   orderIdReference: z.string().trim().min(3).max(80).optional(),
   language: z.enum(["en", "hinglish", "hi"]).default("en"),
   ambiguity: z.object({
@@ -237,7 +239,9 @@ export function extractStructuredIntent(
   recentMessages: Array<{ role?: string; content?: string }> = [],
 ): StructuredIntent {
   const text = normalizeDevanagariDigits((rawText ?? "").trim());
-  const lower = text.toLowerCase();
+  // Strip quoted literal passages so e.g. `he said "cancel my order"` never triggers a mutation
+  const unquotedText = text.replace(/["'“”‘’][^"'“”‘’]{2,120}["'“”‘’]/g, " ");
+  const lower = unquotedText.toLowerCase();
   const language: DetectedLanguage = detectLanguage(text);
   const recentText = normalizeDevanagariDigits(
     recentMessages
@@ -247,10 +251,38 @@ export function extractStructuredIntent(
       .toLowerCase(),
   );
 
-  const city = extractCity(text);
-  const cuisine = extractCuisine(text);
-  const allergens = extractAllergens(text);
-  const quantity = extractQuantity(text);
+  // Detect negated imperative instructions ("don't cancel", "do not remove", "cancel mat karo")
+  const isNegatedCommand =
+    /\b(?:don'?t|do not|never|avoid|stop|mat|nahi)\s+(?:cancel|remove|delete|drop|add|order|place|clear|hata|hatao|karo)\b|\b(?:cancel|remove|delete|add|order)\s+(?:mat|nahi)\b|कैंसल\s*मत|हटाना\s*मत/i.test(
+      unquotedText,
+    );
+
+  // Distinguish temporary request scope vs permanent account update
+  const preferenceScope: "temporary" | "permanent" =
+    /\b(always|permanently|forever|update my profile|save (?:to|in) (?:my )?profile|from now on|hamesha|profile mein)\b|हमेशा|प्रोफाइल में/i.test(
+      unquotedText,
+    )
+      ? "permanent"
+      : /\b(just for today|for this order|this time|right now|tonight|temporary|aaj ke liye|sirf abhi)\b|आज के लिए/i.test(
+            unquotedText,
+          )
+        ? "temporary"
+        : /\b(budget|diet)\b|बजट|डाइट/i.test(unquotedText) &&
+            /\b(increase|raise|set|update|change|decrease|reduce|badha|badhao)\b|बढ़ा|सेट|बदल/i.test(
+              unquotedText,
+            )
+          ? "permanent"
+          : "temporary";
+
+  const city = extractCity(unquotedText);
+  const cuisine = extractCuisine(unquotedText);
+  const allergens = extractAllergens(unquotedText);
+  // Strip currency phrases like "under 400" before extracting item quantity so budgets never become quantities
+  const textWithoutBudgets = unquotedText.replace(
+    /(?:under|below|within|max|maximum|budget|₹|rs\.?|inr)\s*\d[\d,]*/gi,
+    " ",
+  );
+  const quantity = extractQuantity(textWithoutBudgets);
   const orderIdReference = extractOrderId(text);
   const restaurantReferences = extractRestaurantIds(text);
   const dishReferences = extractDishIds(text);
@@ -277,13 +309,15 @@ export function extractStructuredIntent(
   const maxEtaMinutes = etaMatch ? Math.min(180, Math.max(5, Number(etaMatch[1]))) : undefined;
 
   // Budget extraction & strict vs flexible mode (strip IDs first so digits in orderId/dishId never look like ₹ amounts)
-  const textWithoutIds = text
-    .replace(/\b(?:c[a-z0-9]{18,30}|ord_[a-zA-Z0-9_-]{4,}|TG\d{3,}|R\d{3}|D\d{4})\b/g, " ");
+  const textWithoutIds = unquotedText
+    .replace(/\b(?:c[a-z0-9]{18,30}|ord_[a-zA-Z0-9_-]{4,}|TG\d{3,}|R\d{3}|D\d{4})\b/g, " ")
+    // Also strip explicit item quantities like "order 2" or "add 3" so qty never becomes a budget
+    .replace(/\b(?:order|add|want|qty|quantity|make it)\s+(\d{1,2})\b/gi, " ");
   const amount = parseSpokenAmountInr(textWithoutIds);
   const hasStrictWord =
     /\b(strict|strictly|max|maximum|under|below|within|at most|not more than|no more than|se kam|ke andar)\b|से कम|अधिकतम|के अंदर/i.test(
-      text,
-    );
+      unquotedText,
+    ) && !/\bnot\s+under\b/i.test(unquotedText);
   const budget =
     amount !== null && amount >= 20 && amount <= 100000
       ? { amountInr: amount, mode: hasStrictWord ? ("strict" as const) : ("flexible" as const) }
@@ -340,31 +374,34 @@ export function extractStructuredIntent(
   const missingFields: string[] = [];
 
   const isBudgetUpdate =
-    (/\b(budget|limit|spend|kharch)\b|बजट|लिमिट/i.test(text) &&
+    (/\b(budget|limit|spend|kharch)\b|बजट|लिमिट/i.test(unquotedText) &&
       (/\b(increase|raise|set|make|update|change|decrease|reduce|lower|badha|badhao|kar|karo|rakh|rakho)\b|बढ़ा|सेट|कर|रख|रुपये/i.test(
-        text,
+        unquotedText,
       ) ||
         amount !== null)) ||
     (amount !== null &&
-      /\b(ka|rupees?|rs\.?|inr)\b|का|रुपये|रुपए/i.test(text) &&
+      /\b(ka|rupees?|rs\.?|inr)\b|का|रुपये|रुपए/i.test(unquotedText) &&
       /\b(budget|limit|500|5000)\b|बजट|लिमिट/i.test(recentText) &&
       !/\b(order|cart|add|dish|biryani|paneer)\b|ऑर्डर|कार्ट/i.test(lower));
 
-  if (/\b(view|show|open|check|what(?:'s| is) in)\s+(?:my\s+)?cart\b|\bcart dikhao\b|कार्ट दिखाओ/i.test(text)) {
+  if (isNegatedCommand) {
+    intentType = "GENERAL_CONVERSATION";
+    confidence = 0.85;
+  } else if (/\b(view|show|open|check|what(?:'s| is) in)\s+(?:my\s+)?cart\b|\bcart dikhao\b|कार्ट दिखाओ/i.test(unquotedText)) {
     intentType = "VIEW_CART";
     confidence = 0.95;
-  } else if (/\b(total|bill|how much|kitna hua|total batao|calculate total)\b|टोटल बताओ|कुल राशि/i.test(text)) {
+  } else if (/\b(total|bill|how much|kitna hua|total batao|calculate total)\b|टोटल बताओ|कुल राशि/i.test(unquotedText)) {
     intentType = "CALCULATE_TOTAL";
     confidence = 0.9;
-  } else if (/\b(track|status|where is|eta|kahan pahucha)\b.*\b(order|delivery|rider)\b|ऑर्डर कहाँ/i.test(text) || Boolean(orderIdReference && !/cancel/i.test(text))) {
+  } else if (/\b(track|status|where is|eta|kahan pahucha)\b.*\b(order|delivery|rider)\b|ऑर्डर कहाँ/i.test(unquotedText) || Boolean(orderIdReference && !/cancel/i.test(unquotedText))) {
     intentType = "TRACK_ORDER";
     confidence = orderIdReference ? 0.96 : 0.86;
-  } else if (/\b(cancel)\b.*order|ऑर्डर कैंसल/i.test(text)) {
+  } else if (/\b(cancel)\b.*order|ऑर्डर कैंसल/i.test(unquotedText)) {
     intentType = "CANCEL_ORDER";
     requestedMutations.push("cancel_order");
     confidence = orderIdReference ? 0.92 : 0.72;
     if (!orderIdReference) missingFields.push("orderId");
-  } else if (/\b(is|are)\b.+\b(open|closed)\b|\bopen right now\b|\bkhula hai\b|खुला है/i.test(text)) {
+  } else if (/\b(is|are)\b.+\b(open|closed)\b|\bopen right now\b|\bkhula hai\b|खुला है/i.test(unquotedText)) {
     intentType = "CHECK_AVAILABILITY";
     confidence = restaurantReferences.length > 0 ? 0.92 : 0.75;
   } else if (isBudgetUpdate) {
@@ -375,46 +412,46 @@ export function extractStructuredIntent(
       ambiguityReasons.push("Budget amount missing");
       missingFields.push("budget.amountInr");
     }
-  } else if (/\b(change|switch|update|make me|set)\b.*\b(diet|veg|jain|non[\s-]?veg|eggetarian)\b|डाइट बदलो/i.test(text)) {
+  } else if (/\b(change|switch|update|make me|set)\b.*\b(diet|veg|jain|non[\s-]?veg|eggetarian)\b|डाइट बदलो/i.test(unquotedText)) {
     intentType = "CHANGE_DIETARY_PREFERENCE";
     requestedMutations.push("update_user_preferences");
     confidence = dietaryRestrictions.length > 0 ? 0.88 : 0.6;
-  } else if (/\b(remove|delete|drop|hata|hatao)\b|हटाओ/i.test(text)) {
+  } else if (/\b(remove|delete|drop|hata|hatao)\b|हटाओ/i.test(unquotedText)) {
     intentType = "REMOVE_FROM_CART";
     requestedMutations.push("remove_from_cart");
     confidence = dishReferences.length > 0 || ordinalReference || relativeReference === "that_one" ? 0.86 : 0.55;
-  } else if (/^(?:make it|change quantity to|update quantity to|set qty to)\b/i.test(text) && quantity !== undefined) {
+  } else if (/^(?:make it|change quantity to|update quantity to|set qty to)\b/i.test(unquotedText) && quantity !== undefined) {
     intentType = "UPDATE_QTY";
     requestedMutations.push("update_qty");
     confidence = dishReferences.length > 0 || ordinalReference || relativeReference === "that_one" ? 0.88 : 0.55;
   } else if (relativeReference === "same_as_yesterday") {
     intentType = "REORDER_PREVIOUS";
     confidence = 0.82;
-  } else if (/\b(compare|vs\.?|versus|better between)\b/i.test(text)) {
+  } else if (/\b(compare|vs\.?|versus|better between)\b/i.test(unquotedText)) {
     intentType = "COMPARE_DISHES";
     confidence = 0.85;
-  } else if (/\b(group|party|office lunch|friends|together)\b/i.test(text) && (groupParticipants.length > 0 || /plan|order|combo/i.test(text))) {
+  } else if (/\b(group|party|office lunch|friends|together)\b/i.test(unquotedText) && (groupParticipants.length > 0 || /plan|order|combo/i.test(unquotedText))) {
     intentType = "GROUP_PLAN";
     confidence = 0.8;
-  } else if (/\b(plan my day|full day|whole day|meal plan|combo|dinner plan|lunch plan)\b|डाइट प्लान/i.test(text)) {
+  } else if (/\b(plan my day|full day|whole day|meal plan|combo|dinner plan|lunch plan)\b|डाइट प्लान/i.test(unquotedText)) {
     intentType = "PLAN_MEAL_COMBO";
     confidence = 0.84;
-  } else if (/\b(preview|lock bill|checkout summary)\b/i.test(text)) {
+  } else if (/\b(preview|lock bill|checkout summary)\b/i.test(unquotedText)) {
     intentType = "PREVIEW_ORDER";
     requestedMutations.push("preview_order");
     confidence = 0.86;
-  } else if (/\b(place (?:the )?order|confirm (?:the )?order|yes place|checkout now)\b/i.test(text)) {
+  } else if (/\b(place (?:the )?order|confirm (?:the )?order|yes place|checkout now)\b/i.test(unquotedText)) {
     intentType = "PLACE_ORDER";
     requestedMutations.push("place_order");
     confidence = 0.82;
-  } else if (/\b(get menu|show menu|menu of|menu for)\b/i.test(text) || (restaurantReferences.length > 0 && /menu/i.test(text))) {
+  } else if (/\b(get menu|show menu|menu of|menu for)\b/i.test(unquotedText) || (restaurantReferences.length > 0 && /menu/i.test(unquotedText))) {
     intentType = "GET_MENU";
     confidence = restaurantReferences.length > 0 ? 0.94 : 0.72;
-  } else if (/\b(add|daal|daalo)\b|डालो|जोड़ो/i.test(text)) {
+  } else if (/\b(add|daal|daalo)\b|डालो|जोड़ो/i.test(unquotedText)) {
     intentType = "ADD_TO_CART";
     requestedMutations.push("add_to_cart");
     confidence = dishReferences.length > 0 || ordinalReference ? 0.85 : 0.65;
-  } else if (/\b(open|go to|navigate|take me to)\b.*\b(analytics|orders|profile|wallet|grocery|checkout|home|menu|reviews)\b/i.test(text)) {
+  } else if (/\b(open|go to|navigate|take me to)\b.*\b(analytics|orders|profile|wallet|grocery|checkout|home|menu|reviews)\b/i.test(unquotedText)) {
     intentType = "NAVIGATE_APP";
     confidence = 0.88;
   } else if (
@@ -424,7 +461,7 @@ export function extractStructuredIntent(
     relativeReference === "cheaper" ||
     relativeReference === "less_spicy" ||
     /\b(find|search|suggest|recommend|show me|craving|hungry|eat|khana|bhook|dikhao|batao)\b|भूख|खाना|दिखाओ|बताओ/i.test(
-      text,
+      unquotedText,
     )
   ) {
     intentType = "SEARCH_FOOD";
@@ -459,6 +496,8 @@ export function extractStructuredIntent(
     },
     groupParticipants,
     requestedMutations,
+    preferenceScope,
+    isNegatedCommand,
     orderIdReference,
     language,
     ambiguity: {

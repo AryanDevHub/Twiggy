@@ -1,4 +1,6 @@
+import type { Prisma } from "@prisma/client";
 import type { DetectedLanguage } from "@/lib/intelligence";
+import { prisma } from "@/lib/prisma";
 import type { StructuredIntent } from "./intent";
 
 export interface DisplayedDishRef {
@@ -61,8 +63,89 @@ export interface AgentSessionState {
     maxSpiceLevel?: number;
     preferCheaper?: boolean;
   };
+  version: number;
+  expiresAt: number;
   updatedAt: number;
 }
+
+export interface SessionStatePersistenceAdapter {
+  load(userId: string, conversationId: string): Promise<AgentSessionState | null>;
+  save(state: AgentSessionState): Promise<void>;
+}
+
+const SESSION_STATE_EVENT_TYPE = "agent_session_state";
+
+/**
+ * Authoritative PostgreSQL-backed adapter using existing indexed `UserEvent`
+ * table (`@@index([userId, eventType])`, `@@index([userId, createdAt])`) —
+ * zero schema migration required, survives Vercel cold starts & multi-instance
+ * routing, and automatically cascades on user deletion.
+ */
+export const prismaSessionStateAdapter: SessionStatePersistenceAdapter = {
+  async load(userId: string, conversationId: string) {
+    try {
+      const row = await prisma.userEvent.findFirst({
+        where: {
+          userId,
+          eventType: SESSION_STATE_EVENT_TYPE,
+          label: conversationId,
+        },
+        orderBy: { createdAt: "desc" },
+        select: { metadata: true },
+      });
+      if (!row?.metadata || typeof row.metadata !== "object") return null;
+      const meta = row.metadata as unknown as AgentSessionState;
+      // Enforce strict user & conversation ownership match
+      if (meta.userId !== userId || meta.conversationId !== conversationId) {
+        return null;
+      }
+      if (typeof meta.expiresAt === "number" && meta.expiresAt <= Date.now()) {
+        return null;
+      }
+      return meta;
+    } catch {
+      return null;
+    }
+  },
+  async save(state: AgentSessionState) {
+    try {
+      // Strictly store non-sensitive references & constraints (never tokens/secrets)
+      const safeSnapshot: AgentSessionState = {
+        ...state,
+        displayedDishes: state.displayedDishes.slice(0, 20),
+        displayedRestaurants: state.displayedRestaurants.slice(0, 15),
+        selectedDishIds: state.selectedDishIds.slice(0, 10),
+        activeOrderIds: state.activeOrderIds.slice(0, 10),
+      };
+      const existing = await prisma.userEvent.findFirst({
+        where: {
+          userId: state.userId,
+          eventType: SESSION_STATE_EVENT_TYPE,
+          label: state.conversationId,
+        },
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+      });
+      if (existing) {
+        await prisma.userEvent.update({
+          where: { id: existing.id },
+          data: { metadata: safeSnapshot as unknown as Prisma.InputJsonValue },
+        });
+      } else {
+        await prisma.userEvent.create({
+          data: {
+            userId: state.userId,
+            eventType: SESSION_STATE_EVENT_TYPE,
+            label: state.conversationId,
+            metadata: safeSnapshot as unknown as Prisma.InputJsonValue,
+          },
+        });
+      }
+    } catch {
+      // Non-blocking fallback: DB commerce tables remain authoritative
+    }
+  },
+};
 
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const MAX_SESSIONS = 500;
@@ -110,6 +193,7 @@ export function getOrCreateSessionState(
     existing.updatedAt = Date.now();
     return existing;
   }
+  const now = Date.now();
   const fresh: AgentSessionState = {
     key,
     userId,
@@ -126,10 +210,70 @@ export function getOrCreateSessionState(
     confirmationState: "NONE",
     language: "en",
     tempPreferences: {},
-    updatedAt: Date.now(),
+    version: 1,
+    expiresAt: now + SESSION_TTL_MS,
+    updatedAt: now,
   };
   store.set(key, fresh);
   return fresh;
+}
+
+/**
+ * Loads authoritative conversation state across serverless cold starts and
+ * multiple instances. Uses PostgreSQL (`UserEvent`) as source of truth and
+ * populates the in-process LRU cache strictly as a performance hint.
+ */
+export async function loadDistributedSessionState(
+  userId: string,
+  conversationId = "default",
+  adapter: SessionStatePersistenceAdapter = prismaSessionStateAdapter,
+): Promise<AgentSessionState> {
+  const safeConv = conversationId.trim().slice(0, 64) || "default";
+  const persisted = await adapter.load(userId, safeConv);
+  const store = getStore();
+  pruneExpired(store);
+  const key = buildSessionKey(userId, safeConv);
+
+  if (persisted) {
+    const cached = store.get(key);
+    // Keep the strictly newer version if this instance just wrote ahead
+    const chosen =
+      cached && cached.userId === userId && cached.version > (persisted.version ?? 0)
+        ? cached
+        : persisted;
+    chosen.updatedAt = Date.now();
+    chosen.expiresAt = Date.now() + SESSION_TTL_MS;
+    store.set(key, chosen);
+    return chosen;
+  }
+
+  return getOrCreateSessionState(userId, safeConv);
+}
+
+/**
+ * Persists session state with incremented version so other instances
+ * reconstruct the exact latest state.
+ */
+export async function persistDistributedSessionState(
+  state: AgentSessionState,
+  adapter: SessionStatePersistenceAdapter = prismaSessionStateAdapter,
+): Promise<void> {
+  state.version = (state.version ?? 0) + 1;
+  state.updatedAt = Date.now();
+  state.expiresAt = state.updatedAt + SESSION_TTL_MS;
+  getStore().set(state.key, state);
+  await adapter.save(state);
+}
+
+export function clearInMemorySessionCacheOnly(userId?: string): void {
+  const store = getStore();
+  if (!userId) {
+    store.clear();
+    return;
+  }
+  for (const [k, v] of store.entries()) {
+    if (v.userId === userId) store.delete(k);
+  }
 }
 
 export function recordDisplayedResults(

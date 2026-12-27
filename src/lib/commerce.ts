@@ -21,6 +21,7 @@ import {
   type SelectedOptionInput,
 } from "./dish-variants";
 import { createNotificationIdempotent } from "./notifications";
+import { computeSingleKitchenInrTotals } from "./pricing";
 
 export const TAX_RATE = 0.05; // 5% GST
 export const FLAT_DELIVERY_FEE = 30; // ₹30 flat fee when cart is non-empty
@@ -342,22 +343,7 @@ export async function getMenu(
 }
 
 function calculateTotals(subtotal: number) {
-  if (subtotal <= 0) {
-    return {
-      subtotal: 0,
-      taxAmount: 0,
-      deliveryFee: 0,
-      totalAmount: 0,
-    };
-  }
-  const taxAmount = Math.round(subtotal * TAX_RATE);
-  const deliveryFee = FLAT_DELIVERY_FEE;
-  return {
-    subtotal,
-    taxAmount,
-    deliveryFee,
-    totalAmount: subtotal + taxAmount + deliveryFee,
-  };
+  return computeSingleKitchenInrTotals(subtotal);
 }
 
 export async function addToCart(

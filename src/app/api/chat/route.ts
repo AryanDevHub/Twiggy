@@ -47,15 +47,18 @@ import {
 } from "@/lib/agent/intent";
 import {
   formatSessionStateForPrompt,
-  getOrCreateSessionState,
   invalidatePreviewIfChanged,
+  loadDistributedSessionState,
+  persistDistributedSessionState,
   recordDisplayedResults,
   resolveConversationalReference,
 } from "@/lib/agent/state";
 import {
   classifyAgentFailure,
+  createGroundedResponseStream,
   ToolExecutionBudget,
 } from "@/lib/agent/reliability";
+import { planOptimalMealCombo } from "@/lib/agent/planner";
 import { tryDeterministicFastPath } from "@/lib/agent/fast-paths";
 import {
   formatTasteDnaForPrompt,
@@ -295,7 +298,7 @@ export async function POST(req: NextRequest) {
   const toolBudget = new ToolExecutionBudget(12);
   const convId =
     req.headers.get("x-conversation-id")?.trim() || "default";
-  const agentState = getOrCreateSessionState(activeUser.id, convId);
+  const agentState = await loadDistributedSessionState(activeUser.id, convId);
   const structuredIntent = extractStructuredIntent(
     latestUserText,
     body.messages ?? [],
@@ -372,6 +375,7 @@ export async function POST(req: NextRequest) {
           `${SESSION_COOKIE_NAME}=${newSessionToken}; Path=/; HttpOnly; SameSite=Lax`,
         );
       }
+      void persistDistributedSessionState(agentState).catch(() => {});
       return new Response(`${parts.join("\n")}\n`, {
         status: 200,
         headers: fastHeaders,
@@ -621,6 +625,10 @@ export async function POST(req: NextRequest) {
         }),
         execute: async (args) => {
           const startedAt = Date.now();
+          const guard = toolBudget.checkAndCount("preview_order", args);
+          if (!guard.allowed) {
+            return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
           try {
             const preview = await previewOrder(activeUser, args);
             agentState.latestValidPreview = {
@@ -652,6 +660,10 @@ export async function POST(req: NextRequest) {
         }),
         execute: async (args) => {
           const startedAt = Date.now();
+          const guard = toolBudget.checkAndCount("place_order", args);
+          if (!guard.allowed) {
+            return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
           try {
             const order = await placeOrder(activeUser, args);
             const placedIds = Array.isArray(order.orders)
@@ -679,6 +691,10 @@ export async function POST(req: NextRequest) {
         }),
         execute: async (args) => {
           const startedAt = Date.now();
+          const guard = toolBudget.checkAndCount("track_order", args);
+          if (!guard.allowed) {
+            return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
           try {
             const tracking = await trackOrder(activeUser, args);
             recordDisplayedResults(agentState, { orderIds: [tracking.order_id] });
@@ -702,6 +718,10 @@ export async function POST(req: NextRequest) {
         }),
         execute: async (args) => {
           const startedAt = Date.now();
+          const guard = toolBudget.checkAndCount("cancel_order", args);
+          if (!guard.allowed) {
+            return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
           try {
             const cancellation = await cancelOrder(activeUser, args);
             return {
@@ -710,7 +730,132 @@ export async function POST(req: NextRequest) {
               cancellation,
             };
           } catch (err) {
-            return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+            return {
+              ...wrapToolError(err),
+              failureCategory: classifyAgentFailure(err).category,
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+        },
+      }),
+
+      optimize_meal_combo: tool({
+        description:
+          "CHAT-ONLY helper: run the bounded constraint-aware meal-combination optimizer over live open menu items for 1 or more people with mixed diets, individual allergies, strict ALL-INCLUSIVE payable budget (includes 5% GST + ₹30/kitchen delivery), nutrition goals, and optional ETA deadline. Never relaxes allergies.",
+        parameters: z.object({
+          budgetInr: z.number().int().positive().max(50000),
+          nutritionGoal: z.enum(["high_protein", "calorie_deficit", "balanced"]).optional(),
+          maxEtaMinutes: z.number().int().min(10).max(180).optional(),
+          participants: z
+            .array(
+              z.object({
+                name: z.string().trim().min(1).max(40),
+                diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]),
+                allergens: z.array(z.string().trim().toLowerCase()).default([]),
+              }),
+            )
+            .min(1)
+            .max(6)
+            .optional(),
+        }),
+        execute: async (args) => {
+          const startedAt = Date.now();
+          const guard = toolBudget.checkAndCount("optimize_meal_combo", args);
+          if (!guard.allowed) {
+            return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
+          try {
+            const dbDishes = await prisma.dish.findMany({
+              where: {
+                isAvailable: true,
+                restaurant: {
+                  city: { equals: activeUser.city, mode: "insensitive" },
+                  isOpen: true,
+                  isSuspended: false,
+                  isDemo: false,
+                  isDemoTemplate: false,
+                },
+              },
+              include: { restaurant: true },
+              orderBy: [{ rating: "desc" }, { price: "asc" }],
+              take: 120,
+            });
+            const catalog = dbDishes.map((d) => ({
+              id: d.id,
+              restaurantId: d.restaurantId,
+              restaurantName: sanitizeDescription(d.restaurant.name),
+              name: sanitizeDescription(d.name),
+              vegType: d.vegType,
+              jainFriendly: d.jainFriendly,
+              allergens: d.allergens,
+              price: d.price,
+              prepMinutes: d.prepMinutes,
+              etaMinutes:
+                d.prepMinutes +
+                estimateTravelMinutes(
+                  { lat: d.restaurant.lat, lng: d.restaurant.lng },
+                  { lat: activeUser.lat, lng: activeUser.lng },
+                ),
+              rating: d.rating,
+              spiceLevel: d.spiceLevel,
+              isAvailable: d.isAvailable,
+              isOpen: d.restaurant.isOpen,
+              fitnessTags: d.fitnessTags,
+            }));
+
+            // Always enforce authenticated user's persistent diet/allergens for the primary seat
+            const participants =
+              args.participants && args.participants.length > 0
+                ? args.participants.map((p, idx) =>
+                    idx === 0
+                      ? {
+                          name: p.name,
+                          diet: activeUser.diet,
+                          allergens: Array.from(
+                            new Set([...activeUser.allergens, ...p.allergens]),
+                          ),
+                        }
+                      : p,
+                  )
+                : [
+                    {
+                      name: activeUser.name,
+                      diet: activeUser.diet,
+                      allergens: activeUser.allergens,
+                    },
+                  ];
+
+            const plan = planOptimalMealCombo({
+              catalog,
+              participants,
+              budgetInr: args.budgetInr,
+              nutritionGoal: args.nutritionGoal,
+              maxEtaMinutes: args.maxEtaMinutes,
+            });
+            if (plan.feasible) {
+              recordDisplayedResults(agentState, {
+                dishes: plan.selections.map((s) => ({
+                  dishId: s.dish.id,
+                  restaurantId: s.dish.restaurantId,
+                  restaurantName: s.dish.restaurantName,
+                  name: s.dish.name,
+                  price: s.dish.price,
+                  spiceLevel: s.dish.spiceLevel,
+                  vegType: s.dish.vegType,
+                })),
+              });
+            }
+            return {
+              ok: true,
+              latencyMs: Date.now() - startedAt,
+              plan,
+            };
+          } catch (err) {
+            return {
+              ...wrapToolError(err),
+              failureCategory: classifyAgentFailure(err).category,
+              latencyMs: Date.now() - startedAt,
+            };
           }
         },
       }),
@@ -1893,9 +2038,27 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      const response = result.toDataStreamResponse();
+      const rawResponse = result.toDataStreamResponse();
+      const groundedBody = rawResponse.body
+        ? createGroundedResponseStream(rawResponse.body, {
+            initialEvidence: {
+              trackedOrderIds: agentState.activeOrderIds,
+            },
+            onFinish: () => {
+              if (!partnerCtx) {
+                void persistDistributedSessionState(agentState).catch(() => {});
+              }
+            },
+          })
+        : null;
+      const response = new Response(groundedBody, {
+        status: rawResponse.status,
+        headers: rawResponse.headers,
+      });
       response.headers.set("x-gemini-key-slot", String(entry.index));
       response.headers.set("x-gemini-pool-size", String(candidateKeys.length));
+      response.headers.set("x-agent-path", "llm:hybrid");
+      response.headers.set("x-agent-intent", structuredIntent.intentType);
       response.headers.set("x-server-preprompt-ms", String(Date.now() - chatStartedAt));
       if (newSessionToken) {
         response.headers.append(
