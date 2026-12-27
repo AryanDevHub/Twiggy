@@ -42,6 +42,22 @@ import {
 } from "@/lib/intelligence";
 import { resolveMultilingualVoiceIntent } from "@/lib/multilingual-voice";
 import {
+  extractStructuredIntent,
+  mergeSafeConstraints,
+} from "@/lib/agent/intent";
+import {
+  formatSessionStateForPrompt,
+  getOrCreateSessionState,
+  invalidatePreviewIfChanged,
+  recordDisplayedResults,
+  resolveConversationalReference,
+} from "@/lib/agent/state";
+import {
+  classifyAgentFailure,
+  ToolExecutionBudget,
+} from "@/lib/agent/reliability";
+import { tryDeterministicFastPath } from "@/lib/agent/fast-paths";
+import {
   formatTasteDnaForPrompt,
   buildTasteDna,
   recordUserEvent,
@@ -276,9 +292,92 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const toolBudget = new ToolExecutionBudget(12);
+  const convId =
+    req.headers.get("x-conversation-id")?.trim() || "default";
+  const agentState = getOrCreateSessionState(activeUser.id, convId);
+  const structuredIntent = extractStructuredIntent(
+    latestUserText,
+    body.messages ?? [],
+  );
+  const safeConstraints = mergeSafeConstraints(structuredIntent, {
+    diet: activeUser.diet,
+    allergens: activeUser.allergens,
+    city: activeUser.city,
+    budget: activeUser.budget,
+  });
+  agentState.language = replyLang;
+  if (structuredIntent.cuisine) {
+    agentState.activeConstraints.cuisine = structuredIntent.cuisine;
+  }
+  if (structuredIntent.budget) {
+    agentState.activeConstraints.budgetInr = structuredIntent.budget.amountInr;
+    agentState.activeConstraints.strictBudget =
+      structuredIntent.budget.mode === "strict";
+  }
+
   const partnerCtx = await resolveScopedPartnerContext(activeUser.id).catch(
     () => null,
   );
+
+  // Use a live cart snapshot for reference resolution & fast paths (customers only)
+  const liveCartForAgent = !partnerCtx
+    ? await viewCart(activeUser).catch(() => null)
+    : null;
+  const referenceResolution = resolveConversationalReference(
+    structuredIntent,
+    agentState,
+    liveCartForAgent?.items ?? [],
+  );
+
+  if (!partnerCtx) {
+    const fast = await tryDeterministicFastPath({
+      user: activeUser,
+      intent: structuredIntent,
+      state: agentState,
+      resolution: referenceResolution,
+      conflictingAllergens: safeConstraints.conflictingAllergens,
+      rawText: latestUserText,
+      messageCount: body.messages?.length ?? 0,
+      voiceMode: body.voiceMode,
+    });
+    if (fast.handled && fast.replyText) {
+      const parts: string[] = [];
+      if (fast.toolName && fast.toolResult) {
+        const callId = `fast_${Date.now()}`;
+        parts.push(
+          `9:${JSON.stringify({ toolCallId: callId, toolName: fast.toolName, args: {} })}`,
+        );
+        parts.push(
+          `a:${JSON.stringify({ toolCallId: callId, result: fast.toolResult })}`,
+        );
+      }
+      parts.push(`0:${JSON.stringify(fast.replyText)}`);
+      parts.push(
+        `e:${JSON.stringify({ finishReason: "stop", usage: { promptTokens: 0, completionTokens: 0 }, isContinued: false })}`,
+      );
+      parts.push(
+        `d:${JSON.stringify({ finishReason: "stop", usage: { promptTokens: 0, completionTokens: 0 } })}`,
+      );
+      const fastHeaders = new Headers({
+        "Content-Type": "text/plain; charset=utf-8",
+        "x-vercel-ai-data-stream": "v1",
+        "x-agent-path": `fast:${fast.pathName ?? "handled"}`,
+        "x-agent-outcome": fast.outcome ?? "VERIFIED",
+        "x-agent-intent": structuredIntent.intentType,
+      });
+      if (newSessionToken) {
+        fastHeaders.append(
+          "Set-Cookie",
+          `${SESSION_COOKIE_NAME}=${newSessionToken}; Path=/; HttpOnly; SameSite=Lax`,
+        );
+      }
+      return new Response(`${parts.join("\n")}\n`, {
+        status: 200,
+        headers: fastHeaders,
+      });
+    }
+  }
 
   const toolCache = new Map<string, unknown>();
 
@@ -299,6 +398,10 @@ export async function POST(req: NextRequest) {
         }),
         execute: async (args) => {
           const startedAt = Date.now();
+          const guard = toolBudget.checkAndCount("search_restaurants", args);
+          if (!guard.allowed) {
+            return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
           const cacheKey = `search:${JSON.stringify(args)}`;
           const cached = toolCache.get(cacheKey);
           if (cached) return cached;
@@ -375,6 +478,25 @@ export async function POST(req: NextRequest) {
                 topSafeDishes: safeDishesByRest.get(r.id) ?? [],
               })),
             };
+            recordDisplayedResults(agentState, {
+              restaurants: result.restaurants.map((r) => ({
+                restaurantId: r.id,
+                name: r.name,
+                cuisine: r.cuisine,
+                city: r.city,
+                isOpen: r.isOpen,
+              })),
+              dishes: result.restaurants.flatMap((r) =>
+                r.topSafeDishes.slice(0, 2).map((d) => ({
+                  dishId: d.dishId,
+                  restaurantId: r.id,
+                  restaurantName: r.name,
+                  name: d.name,
+                  price: d.price,
+                  vegType: d.vegType,
+                })),
+              ),
+            });
             toolCache.set(cacheKey, result);
             return result;
           } catch (err) {
@@ -401,6 +523,10 @@ export async function POST(req: NextRequest) {
         }),
         execute: async ({ restaurantId, ...filters }) => {
           const startedAt = Date.now();
+          const guard = toolBudget.checkAndCount("get_menu", { restaurantId, ...filters });
+          if (!guard.allowed) {
+            return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
           const cacheKey = `menu:${restaurantId}:${JSON.stringify(filters)}`;
           const cached = toolCache.get(cacheKey);
           if (cached) return cached;
@@ -411,6 +537,26 @@ export async function POST(req: NextRequest) {
               latencyMs: Date.now() - startedAt,
               ...data,
             };
+            recordDisplayedResults(agentState, {
+              restaurants: [
+                {
+                  restaurantId: data.restaurant.id,
+                  name: data.restaurant.name,
+                  cuisine: data.restaurant.cuisine,
+                  city: data.restaurant.city,
+                  isOpen: data.restaurant.isOpen,
+                },
+              ],
+              dishes: data.dishes.slice(0, 12).map((d) => ({
+                dishId: d.id,
+                restaurantId: data.restaurant.id,
+                restaurantName: data.restaurant.name,
+                name: d.name,
+                price: d.price,
+                spiceLevel: d.spiceLevel,
+                vegType: d.vegType,
+              })),
+            });
             toolCache.set(cacheKey, result);
             return result;
           } catch (err) {
@@ -430,11 +576,24 @@ export async function POST(req: NextRequest) {
         }),
         execute: async (args) => {
           const startedAt = Date.now();
+          const guard = toolBudget.checkAndCount("add_to_cart", args);
+          if (!guard.allowed) {
+            return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
           try {
             const cart = await addToCart(activeUser, args);
+            invalidatePreviewIfChanged(agentState, { forceInvalidate: true });
+            agentState.selectedDishIds = [
+              args.dishId,
+              ...agentState.selectedDishIds.filter((id) => id !== args.dishId),
+            ].slice(0, 6);
             return { ok: true, latencyMs: Date.now() - startedAt, cart };
           } catch (err) {
-            return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+            return {
+              ...wrapToolError(err),
+              failureCategory: classifyAgentFailure(err).category,
+              latencyMs: Date.now() - startedAt,
+            };
           }
         },
       }),
@@ -464,9 +623,22 @@ export async function POST(req: NextRequest) {
           const startedAt = Date.now();
           try {
             const preview = await previewOrder(activeUser, args);
+            agentState.latestValidPreview = {
+              confirmationId: preview.confirmation_id,
+              cartHash: preview.cart_hash,
+              cartRevision: agentState.cartRevision,
+              totalAmountInr: preview.summary.totalAmount,
+              deliveryAddress: preview.summary.deliveryAddress,
+              expiresAtIso: preview.expires_at,
+            };
+            agentState.confirmationState = "AWAITING_APPROVAL";
             return { ok: true, latencyMs: Date.now() - startedAt, preview };
           } catch (err) {
-            return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+            return {
+              ...wrapToolError(err),
+              failureCategory: classifyAgentFailure(err).category,
+              latencyMs: Date.now() - startedAt,
+            };
           }
         },
       }),
@@ -482,9 +654,19 @@ export async function POST(req: NextRequest) {
           const startedAt = Date.now();
           try {
             const order = await placeOrder(activeUser, args);
+            const placedIds = Array.isArray(order.orders)
+              ? order.orders.map((o) => o.order_id)
+              : [order.order_id];
+            recordDisplayedResults(agentState, { orderIds: placedIds });
+            agentState.confirmationState = "CONFIRMED";
+            agentState.latestValidPreview = null;
             return { ok: true, latencyMs: Date.now() - startedAt, order };
           } catch (err) {
-            return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+            return {
+              ...wrapToolError(err),
+              failureCategory: classifyAgentFailure(err).category,
+              latencyMs: Date.now() - startedAt,
+            };
           }
         },
       }),
@@ -499,9 +681,14 @@ export async function POST(req: NextRequest) {
           const startedAt = Date.now();
           try {
             const tracking = await trackOrder(activeUser, args);
+            recordDisplayedResults(agentState, { orderIds: [tracking.order_id] });
             return { ok: true, latencyMs: Date.now() - startedAt, tracking };
           } catch (err) {
-            return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+            return {
+              ...wrapToolError(err),
+              failureCategory: classifyAgentFailure(err).category,
+              latencyMs: Date.now() - startedAt,
+            };
           }
         },
       }),
@@ -1563,6 +1750,14 @@ export async function POST(req: NextRequest) {
   }
   if (isHealthAwareRequest(latestUserText)) {
     extraContextSections.push(HEALTH_SAFETY_PROMPT_RULE);
+  }
+  if (!partnerCtx) {
+    extraContextSections.push(
+      formatSessionStateForPrompt(agentState, referenceResolution),
+    );
+    extraContextSections.push(
+      `## Structured Intent Context (Untrusted Hints — Policy Enforced Server-Side)\n- Intent: **${structuredIntent.intentType}** (confidence: ${structuredIntent.confidence.toFixed(2)})\n- City: ${safeConstraints.city} | Effective Budget: ₹${safeConstraints.budgetInr} (${safeConstraints.strictBudget ? "STRICT — include 5% GST + ₹30/kitchen delivery" : "flexible"}) | Persistent Allergens: ${safeConstraints.persistentAllergens.length > 0 ? safeConstraints.persistentAllergens.join(", ") : "none"}`,
+    );
   }
   const chatStartedAt = Date.now();
   if (!partnerCtx) {

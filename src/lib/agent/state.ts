@@ -1,0 +1,432 @@
+import type { DetectedLanguage } from "@/lib/intelligence";
+import type { StructuredIntent } from "./intent";
+
+export interface DisplayedDishRef {
+  dishId: string;
+  restaurantId: string;
+  restaurantName: string;
+  name: string;
+  price: number;
+  spiceLevel?: number;
+  vegType?: string;
+}
+
+export interface DisplayedRestaurantRef {
+  restaurantId: string;
+  name: string;
+  cuisine: string;
+  city: string;
+  isOpen: boolean;
+}
+
+export interface PreviewSnapshot {
+  confirmationId: string;
+  cartHash: string;
+  cartRevision: number;
+  totalAmountInr: number;
+  deliveryAddress: string;
+  expiresAtIso: string;
+}
+
+export type ConfirmationLifecycleState =
+  | "NONE"
+  | "PREVIEWED"
+  | "AWAITING_APPROVAL"
+  | "CONFIRMED"
+  | "INVALIDATED";
+
+export interface AgentSessionState {
+  key: string; // `${userId}::${conversationId}`
+  userId: string;
+  conversationId: string;
+  shoppingGoal: string | null;
+  activeConstraints: {
+    city?: string;
+    cuisine?: string;
+    budgetInr?: number;
+    strictBudget?: boolean;
+    maxEtaMinutes?: number;
+    nutritionGoal?: "high_protein" | "calorie_deficit" | "balanced";
+  };
+  displayedDishes: DisplayedDishRef[];
+  displayedRestaurants: DisplayedRestaurantRef[];
+  selectedDishIds: string[];
+  activeOrderIds: string[];
+  cartRevision: number;
+  pendingAction: string | null;
+  latestValidPreview: PreviewSnapshot | null;
+  confirmationState: ConfirmationLifecycleState;
+  language: DetectedLanguage;
+  tempPreferences: {
+    maxSpiceLevel?: number;
+    preferCheaper?: boolean;
+  };
+  updatedAt: number;
+}
+
+const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const MAX_SESSIONS = 500;
+
+const globalStore = globalThis as unknown as {
+  __twiggyAgentSessions?: Map<string, AgentSessionState>;
+};
+
+function getStore(): Map<string, AgentSessionState> {
+  if (!globalStore.__twiggyAgentSessions) {
+    globalStore.__twiggyAgentSessions = new Map();
+  }
+  return globalStore.__twiggyAgentSessions;
+}
+
+export function buildSessionKey(userId: string, conversationId = "default"): string {
+  const safeConv = conversationId.trim().slice(0, 64) || "default";
+  return `${userId}::${safeConv}`;
+}
+
+function pruneExpired(store: Map<string, AgentSessionState>) {
+  const now = Date.now();
+  for (const [k, v] of store.entries()) {
+    if (now - v.updatedAt > SESSION_TTL_MS) {
+      store.delete(k);
+    }
+  }
+  if (store.size > MAX_SESSIONS) {
+    const oldest = Array.from(store.entries())
+      .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
+      .slice(0, store.size - MAX_SESSIONS);
+    for (const [k] of oldest) store.delete(k);
+  }
+}
+
+export function getOrCreateSessionState(
+  userId: string,
+  conversationId = "default",
+): AgentSessionState {
+  const store = getStore();
+  pruneExpired(store);
+  const key = buildSessionKey(userId, conversationId);
+  const existing = store.get(key);
+  if (existing && existing.userId === userId) {
+    existing.updatedAt = Date.now();
+    return existing;
+  }
+  const fresh: AgentSessionState = {
+    key,
+    userId,
+    conversationId: conversationId.trim().slice(0, 64) || "default",
+    shoppingGoal: null,
+    activeConstraints: {},
+    displayedDishes: [],
+    displayedRestaurants: [],
+    selectedDishIds: [],
+    activeOrderIds: [],
+    cartRevision: 0,
+    pendingAction: null,
+    latestValidPreview: null,
+    confirmationState: "NONE",
+    language: "en",
+    tempPreferences: {},
+    updatedAt: Date.now(),
+  };
+  store.set(key, fresh);
+  return fresh;
+}
+
+export function recordDisplayedResults(
+  state: AgentSessionState,
+  update: {
+    dishes?: DisplayedDishRef[];
+    restaurants?: DisplayedRestaurantRef[];
+    orderIds?: string[];
+  },
+): void {
+  if (update.dishes && update.dishes.length > 0) {
+    state.displayedDishes = update.dishes.slice(0, 20);
+  }
+  if (update.restaurants && update.restaurants.length > 0) {
+    state.displayedRestaurants = update.restaurants.slice(0, 15);
+  }
+  if (update.orderIds && update.orderIds.length > 0) {
+    state.activeOrderIds = Array.from(
+      new Set([...update.orderIds, ...state.activeOrderIds]),
+    ).slice(0, 10);
+  }
+  state.updatedAt = Date.now();
+}
+
+/**
+ * Computes a lightweight cart revision check. Whenever cart contents, total,
+ * relevant preferences, or delivery address diverge, stale previews & approvals
+ * are invalidated immediately.
+ */
+export function invalidatePreviewIfChanged(
+  state: AgentSessionState,
+  current: {
+    cartHash?: string;
+    totalAmountInr?: number;
+    deliveryAddress?: string;
+    forceInvalidate?: boolean;
+  },
+): boolean {
+  const preview = state.latestValidPreview;
+  if (!preview) return false;
+
+  const expired = new Date(preview.expiresAtIso).getTime() <= Date.now();
+  const hashChanged =
+    current.cartHash !== undefined && current.cartHash !== preview.cartHash;
+  const totalChanged =
+    current.totalAmountInr !== undefined &&
+    current.totalAmountInr !== preview.totalAmountInr;
+  const addressChanged =
+    current.deliveryAddress !== undefined &&
+    current.deliveryAddress.trim().toLowerCase() !==
+      preview.deliveryAddress.trim().toLowerCase();
+
+  if (current.forceInvalidate || expired || hashChanged || totalChanged || addressChanged) {
+    state.latestValidPreview = null;
+    state.confirmationState = "INVALIDATED";
+    state.pendingAction = null;
+    state.updatedAt = Date.now();
+    return true;
+  }
+  return false;
+}
+
+export function clearSessionStateForTests(userId?: string): void {
+  const store = getStore();
+  if (!userId) {
+    store.clear();
+    return;
+  }
+  for (const [k, v] of store.entries()) {
+    if (v.userId === userId) store.delete(k);
+  }
+}
+
+export interface ReferenceResolution {
+  resolvedDish?: DisplayedDishRef;
+  resolvedRestaurant?: DisplayedRestaurantRef;
+  resolvedOrderId?: string;
+  adjustment?: {
+    cheaperThanInr?: number;
+    maxSpiceLevel?: number;
+    switchRestaurantFromId?: string;
+  };
+  ambiguous: boolean;
+  reason?: string;
+}
+
+/**
+ * Resolves conversational references ("the first one", "the second dish",
+ * "make it two", "remove that", "something cheaper", "make it less spicy",
+ * "switch the restaurant") using ONLY stable backend IDs stored in session state
+ * or live DB cart rows — never hallucinated names.
+ */
+export function resolveConversationalReference(
+  intent: StructuredIntent,
+  state: AgentSessionState,
+  liveCartItems: Array<{ dishId: string; name: string; unitPrice: number; quantity: number; restaurantId?: string }>,
+): ReferenceResolution {
+  // 1. Explicit ID always wins
+  if (intent.dishReferences.length > 0) {
+    const id = intent.dishReferences[0]!;
+    const fromDisplayed = state.displayedDishes.find((d) => d.dishId === id);
+    if (fromDisplayed) {
+      return { resolvedDish: fromDisplayed, ambiguous: false };
+    }
+    const fromCart = liveCartItems.find((i) => i.dishId === id);
+    if (fromCart) {
+      return {
+        resolvedDish: {
+          dishId: fromCart.dishId,
+          restaurantId: fromCart.restaurantId ?? "",
+          restaurantName: "",
+          name: fromCart.name,
+          price: fromCart.unitPrice,
+        },
+        ambiguous: false,
+      };
+    }
+  }
+
+  if (intent.restaurantReferences.length > 0) {
+    const rid = intent.restaurantReferences[0]!;
+    const rest = state.displayedRestaurants.find((r) => r.restaurantId === rid);
+    if (rest) return { resolvedRestaurant: rest, ambiguous: false };
+  }
+
+  if (intent.orderIdReference) {
+    return { resolvedOrderId: intent.orderIdReference, ambiguous: false };
+  }
+
+  // 2. Ordinal references ("the first one", "the second dish", "dusra wala")
+  if (intent.ordinalReference !== undefined) {
+    const idx = intent.ordinalReference - 1;
+    if (intent.intentType === "GET_MENU" || intent.intentType === "CHECK_AVAILABILITY") {
+      const rest = state.displayedRestaurants[idx];
+      if (rest) return { resolvedRestaurant: rest, ambiguous: false };
+    }
+    const dish = state.displayedDishes[idx];
+    if (dish) return { resolvedDish: dish, ambiguous: false };
+    const cartItem = liveCartItems[idx];
+    if (cartItem) {
+      return {
+        resolvedDish: {
+          dishId: cartItem.dishId,
+          restaurantId: cartItem.restaurantId ?? "",
+          restaurantName: "",
+          name: cartItem.name,
+          price: cartItem.unitPrice,
+        },
+        ambiguous: false,
+      };
+    }
+    return {
+      ambiguous: true,
+      reason: `I don't have an option #${intent.ordinalReference} in view right now.`,
+    };
+  }
+
+  // 3. Relative adjustment references
+  if (intent.relativeReference === "cheaper") {
+    const refPrice =
+      state.displayedDishes[0]?.price ??
+      liveCartItems[0]?.unitPrice ??
+      state.activeConstraints.budgetInr;
+    return {
+      ambiguous: false,
+      adjustment: {
+        cheaperThanInr: refPrice ? Math.max(80, Math.round(refPrice * 0.85)) : undefined,
+      },
+    };
+  }
+
+  if (intent.relativeReference === "less_spicy") {
+    return {
+      ambiguous: false,
+      adjustment: { maxSpiceLevel: 1 },
+    };
+  }
+
+  if (intent.relativeReference === "switch_restaurant") {
+    const prevRest =
+      liveCartItems[0]?.restaurantId ??
+      state.displayedRestaurants[0]?.restaurantId;
+    return {
+      ambiguous: false,
+      adjustment: { switchRestaurantFromId: prevRest },
+    };
+  }
+
+  // 4. "make it two" / "remove that" / "add another"
+  if (
+    intent.intentType === "UPDATE_QTY" ||
+    intent.intentType === "REMOVE_FROM_CART" ||
+    intent.relativeReference === "that_one" ||
+    intent.relativeReference === "add_more"
+  ) {
+    if (liveCartItems.length === 1) {
+      const only = liveCartItems[0]!;
+      return {
+        resolvedDish: {
+          dishId: only.dishId,
+          restaurantId: only.restaurantId ?? "",
+          restaurantName: "",
+          name: only.name,
+          price: only.unitPrice,
+        },
+        ambiguous: false,
+      };
+    }
+    if (liveCartItems.length > 1) {
+      const lastSelected = state.selectedDishIds[0];
+      const match = lastSelected
+        ? liveCartItems.find((i) => i.dishId === lastSelected)
+        : undefined;
+      if (match) {
+        return {
+          resolvedDish: {
+            dishId: match.dishId,
+            restaurantId: match.restaurantId ?? "",
+            restaurantName: "",
+            name: match.name,
+            price: match.unitPrice,
+          },
+          ambiguous: false,
+        };
+      }
+      return {
+        ambiguous: true,
+        reason: "Multiple items are in your cart — please specify which dish to update.",
+      };
+    }
+    if (state.displayedDishes.length === 1) {
+      return { resolvedDish: state.displayedDishes[0], ambiguous: false };
+    }
+    return {
+      ambiguous: true,
+      reason: "Your cart is currently empty — please tell me which dish you want.",
+    };
+  }
+
+  // 5. Track order without explicit ID -> resolve only if exactly 1 active order
+  if (intent.intentType === "TRACK_ORDER" && !intent.orderIdReference) {
+    if (state.activeOrderIds.length === 1) {
+      return { resolvedOrderId: state.activeOrderIds[0], ambiguous: false };
+    }
+  }
+
+  return { ambiguous: false };
+}
+
+export function formatSessionStateForPrompt(
+  state: AgentSessionState,
+  resolution: ReferenceResolution,
+): string {
+  const lines: string[] = ["## Authenticated Session State (Server-Managed)"];
+  if (state.displayedDishes.length > 0) {
+    lines.push(
+      `- Recently Shown Dishes: ${state.displayedDishes
+        .slice(0, 6)
+        .map((d, i) => `#${i + 1} ${d.dishId} "${d.name}" (₹${d.price}, ${d.restaurantName})`)
+        .join("; ")}`,
+    );
+  }
+  if (state.displayedRestaurants.length > 0) {
+    lines.push(
+      `- Recently Shown Restaurants: ${state.displayedRestaurants
+        .slice(0, 5)
+        .map((r, i) => `#${i + 1} ${r.restaurantId} "${r.name}" (${r.cuisine})`)
+        .join("; ")}`,
+    );
+  }
+  if (state.activeOrderIds.length > 0) {
+    lines.push(`- Recent Order IDs: ${state.activeOrderIds.slice(0, 4).join(", ")}`);
+  }
+  if (state.confirmationState === "INVALIDATED") {
+    lines.push(
+      "- **STALE PREVIEW INVALIDATED:** Previous confirmation preview is no longer valid. Call `preview_order` again before placing any order.",
+    );
+  }
+  if (resolution.resolvedDish) {
+    lines.push(
+      `- Resolved Dish Reference: \`${resolution.resolvedDish.dishId}\` ("${resolution.resolvedDish.name}")`,
+    );
+  }
+  if (resolution.resolvedRestaurant) {
+    lines.push(
+      `- Resolved Restaurant Reference: \`${resolution.resolvedRestaurant.restaurantId}\` ("${resolution.resolvedRestaurant.name}")`,
+    );
+  }
+  if (resolution.adjustment?.cheaperThanInr) {
+    lines.push(
+      `- Soft Adjustment: Find cheaper options under ₹${resolution.adjustment.cheaperThanInr}.`,
+    );
+  }
+  if (resolution.adjustment?.maxSpiceLevel !== undefined) {
+    lines.push(
+      `- Soft Adjustment: Mild / less spicy (maxSpiceLevel: ${resolution.adjustment.maxSpiceLevel}).`,
+    );
+  }
+  return lines.join("\n");
+}
