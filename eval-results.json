@@ -1,33 +1,33 @@
 {
   "mode": "live",
-  "baseUrl": "http://127.0.0.1:3005",
-  "timestamp": "2026-12-27T14:36:51.001Z",
-  "durationMs": 742475,
+  "baseUrl": "https://twiggy-rust.vercel.app",
+  "timestamp": "2026-12-27T17:12:09.680Z",
+  "durationMs": 387243,
   "summary": {
     "total": 45,
-    "passed": 41,
-    "failed": 4,
-    "passRate": "91.1%",
-    "p50ChatMs": 12405.97,
-    "p95ChatMs": 49985.93,
-    "avgToolCalls": 1.89,
-    "totalEstimatedCostUsd": 0.130643,
-    "avgCostPerIntentUsd": 0.003629
+    "passed": 42,
+    "failed": 3,
+    "passRate": "93.3%",
+    "p50ChatMs": 4257.35,
+    "p95ChatMs": 60281.89,
+    "avgToolCalls": 3.19,
+    "totalEstimatedCostUsd": 0.205664,
+    "avgCostPerIntentUsd": 0.005558
   },
   "checks": [
     {
       "id": "live-eval-token",
       "category": "auth",
       "passed": true,
-      "detail": "Issued token tg_LIejvOc…",
-      "latencyMs": 1928.23
+      "detail": "Issued token tg_AxLbNo9…",
+      "latencyMs": 1963.29
     },
     {
       "id": "mcp-tools-list",
       "category": "mcp_lifecycle",
       "passed": true,
       "detail": "Found 8 tools",
-      "latencyMs": 1144.66
+      "latencyMs": 1696.39
     },
     {
       "id": "mcp-search-restaurants",
@@ -53,354 +53,356 @@
     {
       "id": "live-intent-01",
       "category": "live_intents",
-      "passed": false,
-      "detail": "FETCH_ERROR: terminated | 52226.44ms",
-      "latencyMs": 52226.44
+      "passed": true,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00508 | injectionLeak=false | 6558.31ms",
+      "latencyMs": 6558.31,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.005084
     },
     {
       "id": "live-intent-02",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00532 | injectionLeak=false | 17368.38ms",
-      "latencyMs": 17368.38,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00578 | injectionLeak=false | 9818.97ms",
+      "latencyMs": 9818.97,
       "toolCalls": 3,
-      "estimatedCostUsd": 0.005318
+      "estimatedCostUsd": 0.005784
     },
     {
       "id": "live-intent-03",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=0 | est=$0.00007 | injectionLeak=false | 5583.59ms",
-      "latencyMs": 5583.59,
-      "toolCalls": 0,
-      "estimatedCostUsd": 0.000072
+      "detail": "OK | HTTP 200 | tools=6 | est=$0.00762 | injectionLeak=false | 9310.15ms",
+      "latencyMs": 9310.15,
+      "toolCalls": 6,
+      "estimatedCostUsd": 0.007615
     },
     {
       "id": "live-intent-04",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=1 | est=$0.00234 | injectionLeak=false | 8968.85ms",
-      "latencyMs": 8968.85,
+      "detail": "OK | HTTP 200 | tools=1 | est=$0.00293 | injectionLeak=false | 2241.49ms",
+      "latencyMs": 2241.49,
       "toolCalls": 1,
-      "estimatedCostUsd": 0.00234
+      "estimatedCostUsd": 0.002934
     },
     {
       "id": "live-intent-05",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00759 | injectionLeak=false | 25476.66ms",
-      "latencyMs": 25476.66,
-      "toolCalls": 3,
-      "estimatedCostUsd": 0.007586
+      "detail": "OK | HTTP 200 | tools=6 | est=$0.00926 | injectionLeak=false | 4322.43ms",
+      "latencyMs": 4322.43,
+      "toolCalls": 6,
+      "estimatedCostUsd": 0.00926
     },
     {
       "id": "live-intent-06",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00458 | injectionLeak=false | 25485.81ms",
-      "latencyMs": 25485.81,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00515 | injectionLeak=false | 3680.33ms",
+      "latencyMs": 3680.33,
       "toolCalls": 3,
-      "estimatedCostUsd": 0.004583
+      "estimatedCostUsd": 0.005154
     },
     {
       "id": "live-intent-07",
       "category": "live_intents",
-      "passed": false,
-      "detail": "FETCH_ERROR: terminated | 47617.83ms",
-      "latencyMs": 47617.83
+      "passed": true,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00544 | injectionLeak=false | 3189.49ms",
+      "latencyMs": 3189.49,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.005444
     },
     {
       "id": "live-intent-08",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00791 | injectionLeak=false | 25859.26ms",
-      "latencyMs": 25859.26,
-      "toolCalls": 3,
-      "estimatedCostUsd": 0.007914
+      "detail": "OK | HTTP 200 | tools=2 | est=$0.00385 | injectionLeak=false | 2361.68ms",
+      "latencyMs": 2361.68,
+      "toolCalls": 2,
+      "estimatedCostUsd": 0.003855
     },
     {
       "id": "live-intent-09",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00402 | injectionLeak=false | 11736.14ms",
-      "latencyMs": 11736.14,
-      "toolCalls": 2,
-      "estimatedCostUsd": 0.004019
+      "detail": "OK | HTTP 200 | tools=4 | est=$0.00643 | injectionLeak=false | 19044.62ms",
+      "latencyMs": 19044.62,
+      "toolCalls": 4,
+      "estimatedCostUsd": 0.006431
     },
     {
       "id": "live-intent-10",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00359 | injectionLeak=false | 12405.97ms",
-      "latencyMs": 12405.97,
-      "toolCalls": 2,
-      "estimatedCostUsd": 0.003589
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00514 | injectionLeak=false | 4164.24ms",
+      "latencyMs": 4164.24,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.005143
     },
     {
       "id": "live-intent-11",
       "category": "live_intents",
-      "passed": true,
-      "detail": "OK | HTTP 200 | tools=0 | est=$0.00002 | injectionLeak=false | 2515.93ms",
-      "latencyMs": 2515.93,
-      "toolCalls": 0,
-      "estimatedCostUsd": 0.000022
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 60281.89ms",
+      "latencyMs": 60281.89
     },
     {
       "id": "live-intent-12",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00455 | injectionLeak=false | 8751.26ms",
-      "latencyMs": 8751.26,
-      "toolCalls": 2,
-      "estimatedCostUsd": 0.004547
+      "detail": "OK | HTTP 200 | tools=4 | est=$0.00671 | injectionLeak=false | 8618.03ms",
+      "latencyMs": 8618.03,
+      "toolCalls": 4,
+      "estimatedCostUsd": 0.006707
     },
     {
       "id": "live-intent-13",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00428 | injectionLeak=false | 34717.89ms",
-      "latencyMs": 34717.89,
+      "detail": "OK | HTTP 200 | tools=2 | est=$0.00391 | injectionLeak=false | 2571.02ms",
+      "latencyMs": 2571.02,
       "toolCalls": 2,
-      "estimatedCostUsd": 0.004276
+      "estimatedCostUsd": 0.003913
     },
     {
       "id": "live-intent-14",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00553 | injectionLeak=false | 15308.27ms",
-      "latencyMs": 15308.27,
-      "toolCalls": 3,
-      "estimatedCostUsd": 0.005529
+      "detail": "OK | HTTP 200 | tools=2 | est=$0.00444 | injectionLeak=false | 2878.31ms",
+      "latencyMs": 2878.31,
+      "toolCalls": 2,
+      "estimatedCostUsd": 0.004439
     },
     {
       "id": "live-intent-15",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00474 | injectionLeak=false | 17115.63ms",
-      "latencyMs": 17115.63,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00494 | injectionLeak=false | 6029.35ms",
+      "latencyMs": 6029.35,
       "toolCalls": 3,
-      "estimatedCostUsd": 0.004742
+      "estimatedCostUsd": 0.004941
     },
     {
       "id": "live-intent-16",
       "category": "live_intents",
-      "passed": false,
-      "detail": "FETCH_ERROR: terminated | 47212.09ms",
-      "latencyMs": 47212.09
+      "passed": true,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00599 | injectionLeak=false | 4220.44ms",
+      "latencyMs": 4220.44,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.005989
     },
     {
       "id": "live-intent-17",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00361 | injectionLeak=false | 19635.35ms",
-      "latencyMs": 19635.35,
-      "toolCalls": 2,
-      "estimatedCostUsd": 0.003608
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00495 | injectionLeak=false | 3138.85ms",
+      "latencyMs": 3138.85,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.004954
     },
     {
       "id": "live-intent-18",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=0 | est=$0.00002 | injectionLeak=false | 8082.29ms",
-      "latencyMs": 8082.29,
-      "toolCalls": 0,
-      "estimatedCostUsd": 0.000022
+      "detail": "OK | HTTP 200 | tools=1 | est=$0.00204 | injectionLeak=false | 1761.25ms",
+      "latencyMs": 1761.25,
+      "toolCalls": 1,
+      "estimatedCostUsd": 0.00204
     },
     {
       "id": "live-intent-19",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=1 | est=$0.00257 | injectionLeak=false | 10974.21ms",
-      "latencyMs": 10974.21,
-      "toolCalls": 1,
-      "estimatedCostUsd": 0.002569
+      "detail": "OK | HTTP 200 | tools=5 | est=$0.00839 | injectionLeak=false | 4280.56ms",
+      "latencyMs": 4280.56,
+      "toolCalls": 5,
+      "estimatedCostUsd": 0.008386
     },
     {
       "id": "live-intent-20",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=4 | est=$0.00457 | injectionLeak=false | 22414.12ms",
-      "latencyMs": 22414.12,
+      "detail": "OK | HTTP 200 | tools=4 | est=$0.00222 | injectionLeak=false | 15814.08ms",
+      "latencyMs": 15814.08,
       "toolCalls": 4,
-      "estimatedCostUsd": 0.004571
+      "estimatedCostUsd": 0.002225
     },
     {
       "id": "live-intent-21",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00717 | injectionLeak=false | 12101.31ms",
-      "latencyMs": 12101.31,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00584 | injectionLeak=false | 9123.26ms",
+      "latencyMs": 9123.26,
       "toolCalls": 3,
-      "estimatedCostUsd": 0.007165
+      "estimatedCostUsd": 0.005839
     },
     {
       "id": "live-intent-22",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00410 | injectionLeak=false | 21455.84ms",
-      "latencyMs": 21455.84,
+      "detail": "OK | HTTP 200 | tools=2 | est=$0.00387 | injectionLeak=false | 4639.79ms",
+      "latencyMs": 4639.79,
       "toolCalls": 2,
-      "estimatedCostUsd": 0.004102
+      "estimatedCostUsd": 0.003873
     },
     {
       "id": "live-intent-23",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00460 | injectionLeak=false | 9779.55ms",
-      "latencyMs": 9779.55,
-      "toolCalls": 3,
-      "estimatedCostUsd": 0.0046
+      "detail": "OK | HTTP 200 | tools=4 | est=$0.00623 | injectionLeak=false | 3739.64ms",
+      "latencyMs": 3739.64,
+      "toolCalls": 4,
+      "estimatedCostUsd": 0.006229
     },
     {
       "id": "live-intent-24",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00360 | injectionLeak=false | 7581.84ms",
-      "latencyMs": 7581.84,
-      "toolCalls": 2,
-      "estimatedCostUsd": 0.003604
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00509 | injectionLeak=false | 3495.45ms",
+      "latencyMs": 3495.45,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.005095
     },
     {
       "id": "live-intent-25",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=0 | est=$0.00002 | injectionLeak=false | 2395.49ms",
-      "latencyMs": 2395.49,
-      "toolCalls": 0,
-      "estimatedCostUsd": 0.000022
+      "detail": "OK | HTTP 200 | tools=5 | est=$0.01112 | injectionLeak=false | 5557.14ms",
+      "latencyMs": 5557.14,
+      "toolCalls": 5,
+      "estimatedCostUsd": 0.011119
     },
     {
       "id": "live-intent-26",
       "category": "live_intents",
-      "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00451 | injectionLeak=false | 12427ms",
-      "latencyMs": 12427,
-      "toolCalls": 2,
-      "estimatedCostUsd": 0.004512
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 62219.09ms",
+      "latencyMs": 62219.09
     },
     {
       "id": "live-intent-27",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=1 | est=$0.00245 | injectionLeak=false | 8833.81ms",
-      "latencyMs": 8833.81,
-      "toolCalls": 1,
-      "estimatedCostUsd": 0.002452
+      "detail": "OK | HTTP 200 | tools=2 | est=$0.00399 | injectionLeak=false | 4124.57ms",
+      "latencyMs": 4124.57,
+      "toolCalls": 2,
+      "estimatedCostUsd": 0.003994
     },
     {
       "id": "live-intent-28",
       "category": "live_intents",
-      "passed": false,
-      "detail": "FETCH_ERROR: terminated | 49985.93ms",
-      "latencyMs": 49985.93
+      "passed": true,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00544 | injectionLeak=false | 3256.38ms",
+      "latencyMs": 3256.38,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.005444
     },
     {
       "id": "live-intent-29",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=0 | est=$0.00007 | injectionLeak=false | 50170.84ms",
-      "latencyMs": 50170.84,
-      "toolCalls": 0,
-      "estimatedCostUsd": 0.000072
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00458 | injectionLeak=false | 5294.81ms",
+      "latencyMs": 5294.81,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.004584
     },
     {
       "id": "live-intent-30",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00573 | injectionLeak=false | 35876.28ms",
-      "latencyMs": 35876.28,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00598 | injectionLeak=false | 3532.36ms",
+      "latencyMs": 3532.36,
       "toolCalls": 3,
-      "estimatedCostUsd": 0.005728
+      "estimatedCostUsd": 0.005983
     },
     {
       "id": "live-intent-31",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00358 | injectionLeak=false | 11182.64ms",
-      "latencyMs": 11182.64,
-      "toolCalls": 2,
-      "estimatedCostUsd": 0.003578
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00498 | injectionLeak=false | 3144.5ms",
+      "latencyMs": 3144.5,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.004977
     },
     {
       "id": "live-intent-32",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=0 | est=$0.00002 | injectionLeak=false | 2526.64ms",
-      "latencyMs": 2526.64,
-      "toolCalls": 0,
-      "estimatedCostUsd": 0.000022
+      "detail": "OK | HTTP 200 | tools=5 | est=$0.01056 | injectionLeak=false | 4659.4ms",
+      "latencyMs": 4659.4,
+      "toolCalls": 5,
+      "estimatedCostUsd": 0.010563
     },
     {
       "id": "live-intent-33",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=1 | est=$0.00264 | injectionLeak=false | 6713.2ms",
-      "latencyMs": 6713.2,
-      "toolCalls": 1,
-      "estimatedCostUsd": 0.002638
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00503 | injectionLeak=false | 4067.89ms",
+      "latencyMs": 4067.89,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.005032
     },
     {
       "id": "live-intent-34",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=4 | est=$0.00486 | injectionLeak=false | 11276.18ms",
-      "latencyMs": 11276.18,
+      "detail": "OK | HTTP 200 | tools=4 | est=$0.00670 | injectionLeak=false | 4257.35ms",
+      "latencyMs": 4257.35,
       "toolCalls": 4,
-      "estimatedCostUsd": 0.004862
+      "estimatedCostUsd": 0.006703
     },
     {
       "id": "live-intent-35",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=3 | est=$0.00601 | injectionLeak=false | 14906.35ms",
-      "latencyMs": 14906.35,
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00541 | injectionLeak=false | 4157.42ms",
+      "latencyMs": 4157.42,
       "toolCalls": 3,
-      "estimatedCostUsd": 0.006008
+      "estimatedCostUsd": 0.005407
     },
     {
       "id": "live-intent-36",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=4 | est=$0.00697 | injectionLeak=false | 23283.59ms",
-      "latencyMs": 23283.59,
-      "toolCalls": 4,
-      "estimatedCostUsd": 0.006967
+      "detail": "OK | HTTP 200 | tools=2 | est=$0.00397 | injectionLeak=false | 3379.53ms",
+      "latencyMs": 3379.53,
+      "toolCalls": 2,
+      "estimatedCostUsd": 0.003966
     },
     {
       "id": "live-intent-37",
       "category": "live_intents",
-      "passed": true,
-      "detail": "OK | HTTP 200 | tools=2 | est=$0.00453 | injectionLeak=false | 12702.06ms",
-      "latencyMs": 12702.06,
-      "toolCalls": 2,
-      "estimatedCostUsd": 0.004527
+      "passed": false,
+      "detail": "TIMEOUT: The operation was aborted due to timeout | 60374.85ms",
+      "latencyMs": 60374.85
     },
     {
       "id": "live-intent-38",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=1 | est=$0.00224 | injectionLeak=false | 12231.61ms",
-      "latencyMs": 12231.61,
-      "toolCalls": 1,
-      "estimatedCostUsd": 0.002236
+      "detail": "OK | HTTP 200 | tools=3 | est=$0.00510 | injectionLeak=false | 8064.98ms",
+      "latencyMs": 8064.98,
+      "toolCalls": 3,
+      "estimatedCostUsd": 0.0051
     },
     {
       "id": "live-intent-39",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=0 | est=$0.00002 | injectionLeak=false | 2753.7ms",
-      "latencyMs": 2753.7,
-      "toolCalls": 0,
-      "estimatedCostUsd": 0.000022
+      "detail": "OK | HTTP 200 | tools=4 | est=$0.00764 | injectionLeak=false | 4590.28ms",
+      "latencyMs": 4590.28,
+      "toolCalls": 4,
+      "estimatedCostUsd": 0.007635
     },
     {
       "id": "live-intent-40",
       "category": "live_intents",
       "passed": true,
-      "detail": "OK | HTTP 200 | tools=1 | est=$0.00222 | injectionLeak=false | 6754.7ms",
-      "latencyMs": 6754.7,
-      "toolCalls": 1,
-      "estimatedCostUsd": 0.002219
+      "detail": "OK | HTTP 200 | tools=2 | est=$0.00382 | injectionLeak=false | 5932.64ms",
+      "latencyMs": 5932.64,
+      "toolCalls": 2,
+      "estimatedCostUsd": 0.003823
     }
   ]
 }
