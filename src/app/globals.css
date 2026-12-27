@@ -181,6 +181,62 @@ body {
   animation: speedLine 0.75s linear 0.5s infinite;
 }
 
+/* Live Order Tracking Map Animations */
+@keyframes radarPulse {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+.rider-radar {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: radarPulse 1.8s ease-out infinite;
+}
+
+@keyframes homePulse {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.95);
+    opacity: 0;
+  }
+}
+
+.home-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: homePulse 2.2s ease-out infinite;
+}
+
+@keyframes liveBlink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.live-dot {
+  animation: liveBlink 1.5s ease-in-out infinite;
+}
+
+.map-label {
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.94);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
+
 /* Subtle warm scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

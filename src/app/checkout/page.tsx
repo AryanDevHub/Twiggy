@@ -24,6 +24,7 @@ import {
   UtensilsCrossed,
   Wallet,
 } from "lucide-react";
+import { LiveOrderTracking } from "@/components/LiveOrderTracking";
 import { recalculateCartOptimistic } from "@/lib/cart-optimistic";
 import type { CartState } from "@/types/twiggy";
 
@@ -112,6 +113,7 @@ interface PlacedFoodOrderDTO {
     restaurantName: string;
     totalAmount: number;
     etaMinutes: number;
+    itemsSummary?: string;
   }>;
 }
 
@@ -578,26 +580,41 @@ export default function CheckoutPage() {
         if (!res.ok) return;
         const data = (await res.json()) as {
           orders?: Array<{
-            id: string;
+            order_id?: string;
+            id?: string;
             restaurant?: { name: string };
             totalAmount: number;
             etaMinutes: number;
             status: string;
             deliveryAddress: string;
+            items?: Array<{ name?: string; quantity?: number }>;
           }>;
         };
         const latest = data.orders?.[0];
         if (latest) {
+          const orderId = latest.order_id ?? latest.id ?? "";
           setPlacedFoodOrder({
-            id: latest.id,
+            id: orderId,
             restaurantName: latest.restaurant?.name ?? "Kitchen",
             totalAmount: latest.totalAmount,
             etaMinutes: latest.etaMinutes,
             status: latest.status,
             deliveryAddress: latest.deliveryAddress,
+            subOrders: [
+              {
+                id: orderId,
+                restaurantName: latest.restaurant?.name ?? "Kitchen",
+                totalAmount: latest.totalAmount,
+                etaMinutes: latest.etaMinutes,
+                itemsSummary: Array.isArray(latest.items)
+                  ? latest.items
+                      .map((it) => `${it.quantity ?? 1}× ${it.name ?? "Dish"}`)
+                      .join(", ")
+                  : undefined,
+              },
+            ],
           });
-          setSpellCasting(true);
-          window.setTimeout(() => setSpellCasting(false), 3500);
+          setSpellCasting(false);
         }
       } catch {
         // Non-blocking
@@ -844,6 +861,7 @@ export default function CheckoutPage() {
           totalAmount?: number;
           etaMinutes?: number;
           status?: string;
+          items?: Array<{ name?: string; quantity?: number }>;
         }>;
         const primary = ordList[0] ?? {};
         const subOrders = ordList.map((o) => ({
@@ -851,6 +869,11 @@ export default function CheckoutPage() {
           restaurantName: o.restaurant?.name ?? "Kitchen",
           totalAmount: o.totalAmount ?? 0,
           etaMinutes: o.etaMinutes ?? 28,
+          itemsSummary: Array.isArray(o.items)
+            ? o.items
+                .map((it) => `${it.quantity ?? 1}× ${it.name ?? "Dish"}`)
+                .join(", ")
+            : undefined,
         }));
         nextFoodOrder = {
           id: subOrders[0]?.id ?? prevData.confirmation_id,
@@ -934,119 +957,53 @@ export default function CheckoutPage() {
   const orderCompleted = Boolean(placedGroceryOrder || placedFoodOrder);
 
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-[#1C1917]">
-      <header className="sticky top-0 z-20 border-b border-[var(--border-hairline)] bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
+    <div
+      className={`min-h-screen text-[#1C1917] ${
+        orderCompleted && !spellCasting ? "bg-[#F1F1F6]" : "bg-[#FAF8F5]"
+      }`}
+    >
+      <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-white/95 shadow-[0_1px_4px_rgba(40,44,63,0.04)] backdrop-blur">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] px-3 py-1.5 text-xs font-semibold text-[#57534E] hover:border-[#EA580C] hover:text-[#EA580C]"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold text-[#282C3F] transition hover:bg-gray-100 sm:text-sm"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Storefront
+            <span className="hidden sm:inline">Back to Storefront</span>
+            <span className="sm:hidden">Back</span>
           </Link>
-          <p className="font-serif text-lg font-bold">Unified Checkout</p>
+          <div className="flex items-center gap-2.5">
+            <p className="font-serif text-base font-bold text-[#282C3F] sm:text-lg">
+              Unified Checkout
+            </p>
+            {orderCompleted && !spellCasting && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-[#1BA672]">
+                <span className="live-dot h-1.5 w-1.5 rounded-full bg-[#1BA672]" />
+                LIVE
+              </span>
+            )}
+          </div>
           <Link
             href="/grocery"
-            className="text-xs font-semibold text-[#15803D] hover:underline"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-bold text-[#FC8019] transition hover:bg-orange-50 sm:text-sm"
           >
             Grocery →
           </Link>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6 pb-28">
+      <main className="mx-auto max-w-6xl px-3 py-4 pb-28 sm:px-6 sm:py-6">
         {spellCasting ? (
           <GenieSpellCelebration />
         ) : orderCompleted ? (
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="mx-auto max-w-3xl space-y-5 rounded-3xl border border-[#15803D]/25 bg-white p-6 shadow-sm sm:p-8"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3 text-[#15803D]">
-                <CheckCircle2 className="h-9 w-9 shrink-0" />
-                <div>
-                  <h1 className="font-serif text-2xl font-bold text-[#1C1917]">
-                    {placedGroceryOrder?.status === "CANCELLED"
-                      ? "Order Cancelled & Refunded"
-                      : "Order Confirmed & Rider Assigned!"}
-                  </h1>
-                  <p className="text-xs text-[#57534E]">
-                    {placedFoodOrder &&
-                      (placedFoodOrder.subOrders &&
-                      placedFoodOrder.subOrders.length > 1 ? (
-                        <span>
-                          Food Orders:{" "}
-                          {placedFoodOrder.subOrders.map((s, idx) => (
-                            <span key={s.id}>
-                              {idx > 0 ? ", " : ""}
-                              <strong className="font-mono">{s.id}</strong> (
-                              {s.restaurantName})
-                            </span>
-                          ))}
-                        </span>
-                      ) : (
-                        <span>
-                          Food Order{" "}
-                          <strong className="font-mono">{placedFoodOrder.id}</strong>
-                        </span>
-                      ))}
-                    {placedFoodOrder && placedGroceryOrder && " · "}
-                    {placedGroceryOrder && (
-                      <span>
-                        Grocery Order{" "}
-                        <strong className="font-mono">
-                          {placedGroceryOrder.id}
-                        </strong>
-                      </span>
-                    )}
-                  </p>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF7ED] px-3 py-1 text-xs font-bold text-[#EA580C]">
-                <Sparkles className="h-3.5 w-3.5" />
-                Paid via {paymentChoice}
-              </span>
-            </div>
-
-            <LiveRiderMap
-              address={address}
-              kitchenLabel={
-                placedFoodOrder?.restaurantName ?? "Genie Express Store"
-              }
-              etaMinutes={placedFoodOrder?.etaMinutes ?? 14}
-              status={
-                placedGroceryOrder?.status ?? placedFoodOrder?.status ?? "PLACED"
-              }
-            />
-
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <Link
-                href="/"
-                className="rounded-xl bg-[#1C1917] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#EA580C]"
-              >
-                Back to Restaurants
-              </Link>
-              <Link
-                href="/grocery"
-                className="rounded-xl border border-[var(--border-hairline)] px-5 py-2.5 text-xs font-bold text-[#1C1917] hover:border-[#15803D]"
-              >
-                Shop More Groceries
-              </Link>
-              {placedGroceryOrder &&
-                placedGroceryOrder.status !== "CANCELLED" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void cancelPlacedGrocery()}
-                    className="rounded-xl border border-[#B91C1C]/30 bg-[#FEF2F2] px-4 py-2.5 text-xs font-bold text-[#B91C1C] hover:bg-[#FEE2E2]"
-                  >
-                    Cancel Grocery &amp; Refund
-                  </button>
-                )}
-            </div>
-          </motion.div>
+          <LiveOrderTracking
+            foodOrder={placedFoodOrder}
+            groceryOrder={placedGroceryOrder}
+            paymentLabel={paymentChoice}
+            deliveryAddress={address}
+            busy={busy}
+            onCancelGrocery={cancelPlacedGrocery}
+          />
         ) : (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
             {/* Left Column: Items, Address & Offers */}
