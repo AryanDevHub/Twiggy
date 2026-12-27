@@ -8,7 +8,7 @@ This document explains the end-to-end architecture and deterministic safety guar
 
 ```mermaid
 flowchart TD
-    UI["Web UI (Next.js 15 App Router)<br/>Culinary-Obsidian Studio + Voice Orb"] --> CHAT["POST /api/chat<br/>Vercel AI SDK (Gemini 2.5 Flash)"]
+    UI["Web UI (Next.js 15 App Router)<br/>Storefront · /orders · /profile · /group · Voice Orb"] --> CHAT["POST /api/chat<br/>Vercel AI SDK (Gemini Flash)"]
     UI --> REST["Commerce REST API<br/>/api/commerce/* & /api/profile"]
     EXT["External MCP Clients<br/>(Claude Desktop / Cursor / Eval Harness)"] --> MCP["MCP Streamable HTTP Server<br/>/mcp -> /api/mcp"]
 
@@ -80,12 +80,13 @@ Our defense runs in two independent layers:
 
 ---
 
-## 5. Haversine ETA Math & Single-Restaurant Cart Isolation
+## 5. Haversine ETA Math & Multi-Restaurant Cart Architecture
 
 - **No `travel_time` column exists in `/data`.** Instead, [`src/lib/city-coords.ts`](file:///f:/Code%20Diary/Project/twiggy-genie/src/lib/city-coords.ts) assigns city-center coordinates during `POST /api/eval/token` / `POST /api/profile` (for `Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Pune`, `Chennai`) and computes great-circle distance via the Haversine formula:
   $$\text{travelMinutes} = \max\left(5,\ \left\lceil \frac{d_{\text{km}}}{22} \times 60 \right\rceil + 4\right)$$
   $$\text{ETA} = \max(\text{prep\_minutes}_{\text{cart}}) + \text{travelMinutes}$$
-- **Single-Restaurant Cart Isolation:** `Cart.restaurantId` enforces one active kitchen per cart. Adding a dish from a different restaurant returns `RESTAURANT_CONFLICT` unless the caller explicitly passes `replaceCart: true` or clears the cart first.
+- **Multi-Restaurant Carts & Atomic Per-Kitchen Checkout (Zero Schema Migration):** Customers can add dishes from multiple different open restaurants into one cart (unless `replaceCart: true` is explicitly passed). `Cart.restaurantId` stays populated with the primary/next remaining kitchen for compatibility, while `viewCart` groups items dynamically by `dish.restaurantId`. `previewOrder` hashes a **canonical sorted unique `restaurantIds` key** + all items + combined total, and `placeOrder` atomically consumes the `confirmation_id` and inserts **one separate `Order` row per restaurant kitchen** (₹30 delivery per kitchen, 5% GST per subtotal) inside a single Prisma transaction so partner queues and financial snapshots remain isolated.
+- **Optimistic Cart Sync (`PATCH /api/commerce/cart` + `src/lib/cart-optimistic.ts`):** Instant 0ms `ADD` and `- qty +` steppers across chat cards, storefront, `MenuModal`, `CartDrawer`, and `/checkout` use per-dish monotonic request sequence guards (`cartReqSeqRef`) with automatic rollback on failure and cross-component syncing via `twiggy:commerce-updated`.
 
 ---
 
@@ -97,7 +98,9 @@ Every tool invocation in the Web UI emits structured telemetry to the **Guardrai
 
 ## 7. Group Ordering, Contextual Intelligence & Trade-offs
 
-- **Group Orders (`GroupOrder`, `GroupOrderParticipant`, `GroupOrderItem`):** Backed by `src/lib/group-orders.ts` and `prisma/sql/stage4_group_orders.sql`. Each item added by a participant is validated against that participant's `diet` and `allergens` via `validateDishForUser`. Only the item owner or host may edit/remove an item (`403 FORBIDDEN` otherwise). Only the host may invoke `previewGroupOrder` and `placeGroupOrder`, which binds a 5-minute SHA-256 `OrderConfirmation` over the exact group cart hash and atomically consumes it inside a Prisma transaction.
+- **Open Multi-Restaurant Group Orders (`GroupOrder`, `GroupOrderParticipant`, `GroupOrderItem`):** Backed by `src/lib/group-orders.ts`, `GroupOrderLauncherModal.tsx`, and `prisma/sql/stage4_group_orders.sql`. Hosts launch an open room directly from the **Home Page / Navbar** (keeping an anchor `GroupOrder.restaurantId` for zero schema migration), and friends join via link or `GRP-XXXX` code. Every participant browses all open restaurants in the city; each added item is validated against that participant's `diet` and `allergens` via `validateDishForUser`. Only the item owner or host may edit/remove an item (`403 FORBIDDEN` otherwise). Only the host may invoke `previewGroupOrder` and `placeGroupOrder`, which hashes the canonical sorted unique `restaurantIds` key and atomically creates one `Order` per restaurant kitchen inside a Prisma transaction. Each participant's split share computes `items + 5% GST + equal split of delivery fee per kitchen ordered from`.
+- **Database Connection Pooling (`src/lib/prisma.ts`):** At runtime in serverless environments, any Supabase Session Pooler URL (`.pooler.supabase.com:5432`) is automatically rewritten to the Transaction Pooler (`:6543?pgbouncer=true&connection_limit=1&pool_timeout=20`) to eliminate `500` pool exhaustion under concurrent requests.
+- **Customer Tracking, History & Wallet Hubs:** `/orders` (`src/components/LiveOrderTracking.tsx`) pairs active order switching and a road-locked Indiranagar vector street map with a searchable **Delivered / Cancelled Order History** archive; `/profile` integrates the live Genie Wallet (`GET`/`POST /api/grocery/wallet`), transaction ledger, and editable diet/allergen guardrails (`POST /api/profile`); `src/app/loading.tsx` and `src/components/GenieWaiterLoader.tsx` provide a unified loading UI across all route transitions.
 - **Contextual Recommendations (`src/lib/weather-context.ts`):** Uses Open-Meteo current weather with a 2.5-second abort timeout and 15-minute in-memory cache, falling back transparently to `source: "time-only-fallback"` if the external API is unreachable. Time-of-day slots use `Intl.DateTimeFormat` with `Asia/Kolkata` (or `?tz=`) rather than the server's UTC clock.
 - **Chat Latency & Timeout Hardening (`src/app/api/chat/route.ts`):** Per-request `toolCache` deduplicates `search_restaurants` and `get_menu` calls, `search_restaurants` embeds batched `topSafeDishes`, `streamText` is bounded to `maxSteps: 4` with a 45-second `AbortSignal.timeout`, and ambiguous empty-cart requests (`"make it two"`) short-circuit deterministically without redundant tool loops.
 - **Dataset Scoping (`src/lib/commerce.ts`):** Official dataset isolation (`R001`–`R120`) for `POST /api/eval/token` sessions uses a server-controlled predicate (`!user.email && !user.passwordHash && !user.isGuest && !user.isDemo && user.token.startsWith("tg_")`), never a mutable display name.

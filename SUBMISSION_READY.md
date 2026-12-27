@@ -87,3 +87,22 @@ Executed via `BASE_URL=https://twiggy-rust.vercel.app npx tsx scripts/run-evals.
 
 **RECOMMENDATION: `SUBMIT` (after running `git push origin main` from your local terminal to publish commit `fdd3642`).**  
 Production database is already migrated cleanly with zero data loss, all 8 MCP contracts pass live adversarially (`9/9`), live `dub1` production eval hits **`42/45` (`93.3%`, `p50: 4.26s`)** even before the `fdd3642` fast-path fixes go live, all 8 routes return `HTTP 200` with zero deployment protection, and documentation (`README.md`, `ARCHITECTURE.md`, `SUBMISSION_READY.md`) is complete and credential-free.
+
+---
+
+## 7. Post-Submission Production Updates (Deployed to `main`)
+
+The following fixes and UX upgrades have been pushed to `origin/main` after `fdd3642` and auto-deployed to `https://twiggy-rust.vercel.app`:
+
+- `d6d6df3` — Fixed live homepage crash (`contextRecs.picks` vs `recommendations` payload mismatch).
+- `997c367` — Clearly labeled **Profile** buttons on storefront navbar and partner sidebar.
+- `6596b65` — Cached `503 TTS_UNAVAILABLE` on `/api/voice/synthesize` so Vercel stops spamming retries and switches cleanly to browser speech fallback.
+- `40010f6` — Auto-rewrite Supabase Session Pooler `:5432` to Transaction Pooler `:6543?pgbouncer=true&connection_limit=1&pool_timeout=20` in `src/lib/prisma.ts` (eliminated concurrent `500` pool exhaustion).
+- `65cfff9` — Detailed itemized checkout bill breakdown (Food, Grocery, Discount, Delivery, Platform fee, Cutlery toggle, 5% GST, Wallet) and surfaced grocery cart errors.
+- `f05d8c2` — Added `PATCH /api/commerce/cart` and instant optimistic `ADD` + `- qty +` steppers across chat cards, storefront, `MenuModal`, `CartDrawer`, and `/checkout`.
+- `6b9ecae` — Enabled multi-restaurant food carts and atomic per-kitchen `Order` creation in `src/lib/commerce.ts` (zero DB migration).
+- `bab11ff` — Integrated road-locked Indiranagar vector live order tracking map, progress bar, delivery partner card, and summary accordion (`src/components/LiveOrderTracking.tsx`).
+- `a1b0833` — Added dedicated **`/orders`** hub with **Your Orders** (live driver map + order switcher) and **Order History** (delivered & cancelled archive, search, filters, receipts, reorder).
+- `63a5c76` — Upgraded **`/profile`** with Genie Wallet balance (`DEMO FUNDS`), quick top-up presets + custom add money (`₹10–₹5,000`), transaction ledger, and editable account/diet/allergen guardrails.
+- `b3d0207` — Integrated studio **Twiggy Genie** floating blue genie waiter loader (`GenieWaiterLoader.tsx` + global `src/app/loading.tsx`) across all loading states.
+- `885675b` — Shifted **Group Food Orders** to the Home Page & Navbar (`GroupOrderLauncherModal`) as open **multi-restaurant group rooms** with join-by-code, full restaurant/menu browsing, fair split-the-bill breakdown, and atomic per-kitchen checkout (`22/22` tests passing).

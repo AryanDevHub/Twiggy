@@ -7,7 +7,10 @@
 ## Key Capabilities
 
 - **Deterministic Policy Engine (`src/lib/policy.ts`):** Dietary rules (`veg`, `jain`, `eggetarian`, `nonveg`), allergen hard blocks, closed-restaurant guards, SHA-256 `confirmation_id` locking (5-min TTL), and two-layer prompt-injection defense enforced strictly in server code — never only in prompts.
-- **Customer Storefront, Grocery & Checkout:** Warm paper & saffron marketplace (`120` restaurants `R001`–`R120`, `3,000` dishes `D0001`–`D3000`), dish variants/add-ons, Genie Grocery catalog (`/grocery`), Gemini food-photo recognition (`/api/vision/analyze`), unified checkout (`/checkout`), reviews, and isolated Guest Customer Demo (`/guest/customer`).
+- **Customer Storefront, Multi-Restaurant Cart, Grocery & Checkout:** Warm paper & saffron marketplace (`120` restaurants `R001`–`R120`, `3,000` dishes `D0001`–`D3000`), instant optimistic `ADD` and `- qty +` steppers (`PATCH /api/commerce/cart`, `src/lib/cart-optimistic.ts`), **multi-restaurant carts with atomic per-kitchen checkout**, dish variants/add-ons, Genie Grocery catalog (`/grocery`), Gemini food-photo recognition (`/api/vision/analyze`), detailed itemized unified checkout (`/checkout` — Food, Grocery, Discount, Delivery, Platform fee, Cutlery toggle, 5% GST, Wallet), reviews, and isolated Guest Customer Demo (`/guest/customer`).
+- **Live Order Tracking & Order History Hub (`/orders`):** Dedicated active tracking tab featuring a road-locked Indiranagar vector street map (`src/components/LiveOrderTracking.tsx`) with live ETA countdown, turn-by-turn street hints, zoom/pan, `1x`/`3x` speed toggle, active order switcher, and a **Delivered / Cancelled Order History** archive with search, filters, expandable receipts, reviews, and one-tap **Reorder**.
+- **Profile, Genie Wallet & Safety Hub (`/profile`):** Live wallet balance (`DEMO FUNDS`), quick top-up presets (`+₹100`/`+₹250`/`+₹500`/`+₹1000`) + custom add money (`₹10–₹5,000`), full `CREDIT`/`DEBIT`/`REFUND` transaction ledger, editable account/diet/allergen guardrails (`POST /api/profile`), and Taste DNA insights.
+- **Studio Loading Experience:** Unified floating blue **Twiggy Genie** waiter loader (`src/components/GenieWaiterLoader.tsx` + global `src/app/loading.tsx`) with ambient aura, aroma steam wisps, shimmer progress bar, and sparkle burst across every route transition and loading state.
 - **Real-Time Multilingual Voice OS & Edge TTS (`en-IN-PrabhatNeural`):**
   - Chat-integrated hands-free Live Voice Mode + Voice OS supporting **English**, **Hinglish**, and **Hindi (Devanagari)** (`Auto` detection + manual preference).
   - Persistent Python `edge-tts` (`7.4.3`) `--server` worker (`tts_service/edge_tts_worker.py`) behind authenticated, rate-limited `POST /api/voice/synthesize` (`en-IN-PrabhatNeural`, `audio/mpeg`), streaming sentence-by-sentence with barge-in interruption and latency telemetry (`src/lib/voice-latency.ts`).
@@ -22,7 +25,7 @@
 ## Tech Stack
 
 - **Framework:** Next.js 15 (App Router, TypeScript)
-- **Database & ORM:** PostgreSQL (Supabase) with Prisma ORM
+- **Database & ORM:** PostgreSQL (Supabase) with Prisma ORM (auto-rewrites `.pooler.supabase.com:5432` to Transaction Pooler `:6543?pgbouncer=true&connection_limit=1&pool_timeout=20` at runtime in `src/lib/prisma.ts`)
 - **Validation:** Zod
 - **MCP Server:** `@modelcontextprotocol/sdk` (`WebStandardStreamableHTTPServerTransport` at `/mcp` and `/api/mcp`)
 - **AI Layer:** Vercel AI SDK (`ai` + `@ai-sdk/google`) with Gemini Flash (`gemini-3.1-flash-lite` default, multi-key fallback pool)
@@ -91,7 +94,7 @@ Open `http://localhost:3000` to launch Twiggy Genie.
 # Python Edge TTS worker unit tests (6 tests)
 .\.venv\Scripts\python.exe -m unittest discover -s tts_service -p "test_*.py" -v
 
-# TypeScript unit & integration suites (21 test files)
+# TypeScript unit & integration suites (22 test files)
 npm test
 
 # TypeScript & production build check
@@ -122,7 +125,7 @@ npx playwright test voice_realtime_streaming.spec.ts voice_tts.spec.ts voice_age
 
 ## Hackathon Bonus Features & Verification
 
-- **Group Ordering (`/group/[code]`):** Shareable restaurant group carts via `/api/group-orders`, `/api/group-orders/[code]`, `/api/group-orders/[code]/items`, and `/api/group-orders/[code]/checkout`. Every participant's individual `diet` and `allergens` are enforced on add and re-verified at preview/checkout; only item owners or the host can modify items, and only the host can preview/place with a SHA-256 `OrderConfirmation`.
+- **Open Multi-Restaurant Group Ordering (`/group/[code]`):** Launched from the **Home Page** hero banner or **Navbar `Group`** button (`GroupOrderLauncherModal` with **Create Shareable Group Link** or **Join with Code `GRP-XXXX`**). Participants browse **any open restaurant & menu**, keep individual server-enforced `diet` and `allergens` checks, see a **fair per-person bill split** (items + 5% GST + equal delivery split per unique kitchen), and the host places one atomic `Order` per kitchen with a canonical sorted SHA-256 `OrderConfirmation`. Zero schema migration required (`GroupOrder.restaurantId` stays populated with an anchor kitchen while real kitchens derive from `items[].dish.restaurant`).
 - **Time & Weather Contextual Recommendations:** `GET /api/recommendations/context` and the `get_contextual_recommendations` chat tool combine local time-of-day slots with Open-Meteo weather (2.5s timeout, 15m cache, honest `time-only-fallback` when unreachable).
 - **9-Step Order Execution Timeline:** `GenieCoPilot.tsx` renders live, strictly tool-verified progression (`Search -> Menu -> Diet/Cart -> Cart -> Preview -> Confirm -> Order -> Track -> Delivered`).
 
@@ -141,6 +144,8 @@ npm run build
 ## Live Demo, Judge Entry Points & MCP Connection
 
 - **Live Deployment:** https://twiggy-rust.vercel.app (Vercel `dub1` / Ireland, co-located with Supabase `eu-west-1`)
+- **Your Orders & History:** https://twiggy-rust.vercel.app/orders (`?tab=history` for Delivered & Cancelled archive)
+- **Profile, Wallet & Safety:** https://twiggy-rust.vercel.app/profile (Demo Wallet balance, Add Money, ledger, diet/allergens)
 - **Customer Guest Demo:** `https://twiggy-rust.vercel.app/login` → **Continue as Guest User** (`/guest/customer`)
 - **Restaurant Partner Demo:** `https://twiggy-rust.vercel.app/login` → **Continue as Guest Restaurant** (`/partner/apply?demo=1` → `/partner?demo=1`, isolated session sandbox — simulated ledger/orders, no real payouts)
 - **Admin Approvals Console:** `/admin/partners` (RBAC-protected `PLATFORM_ADMIN` only)
@@ -155,7 +160,7 @@ curl -s -X POST https://twiggy-rust.vercel.app/api/eval/token \
 
 ### Known Limitations
 
-- **Server-side Edge TTS on Vercel:** Vercel Node.js serverless does not bundle a Python runtime, so `/api/voice/synthesize` returns `503 TTS_UNAVAILABLE` and `GenieCoPilot.tsx` automatically falls back to browser-native `window.speechSynthesis` (`hi-IN` / `en-IN`) or `"Voice audio unavailable — text mode"`.
+- **Server-side Edge TTS on Vercel:** Vercel Node.js serverless does not bundle a Python runtime, so `/api/voice/synthesize` returns `503 TTS_UNAVAILABLE`. `GenieCoPilot.tsx` caches that flag after the first `503` (avoiding repeated console errors) and automatically falls back to browser-native `window.speechSynthesis` (`hi-IN` / `en-IN`) or `"Voice audio unavailable — text mode"`.
 - **Simulated Payments & Partner Settlements:** Demo wallet, payment intents, and partner withdrawal/settlement ledger entries are simulated for evaluation — no real money moves.
 - **Physical Microphone E2E:** Automated CI covers NLU, TTS worker, and browser fallback wiring; physical microphone speech-in requires manual testing in Chrome.
 
