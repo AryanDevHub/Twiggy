@@ -764,6 +764,12 @@ function PartnerDashboardInner() {
 
         <div className="mt-8 border-t border-[var(--border-hairline)] pt-4 text-xs">
           <Link
+            href="/profile"
+            className="block rounded-xl px-3 py-2 font-semibold text-[#57534E] hover:bg-[#F3EFE9]/60 hover:text-[#EA580C]"
+          >
+            Profile &amp; Preferences
+          </Link>
+          <Link
             href="/"
             className="block rounded-xl px-3 py-2 text-[#57534E] hover:bg-[#F3EFE9]/60 hover:text-[#1C1917]"
           >

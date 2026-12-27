@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   ShoppingBag,
   ShoppingBasket,
+  User,
   Utensils,
   X,
 } from "lucide-react";
@@ -363,13 +364,14 @@ export function MarketplaceNavbar({
             <span>Grocery</span>
           </Link>
 
-          {/* Taste DNA / Sign In Link */}
+          {/* Profile & Taste DNA Link */}
           <Link
             href="/profile"
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] px-2.5 py-2 text-xs font-semibold text-[#57534E] transition-colors hover:border-[#EA580C] hover:text-[#EA580C] sm:px-3"
+            title="Profile & Taste DNA"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[#FAF8F5] px-3 py-2 text-xs font-semibold text-[#57534E] transition-colors hover:border-[#EA580C] hover:text-[#EA580C]"
           >
-            <span className="hidden sm:inline">Taste DNA</span>
-            <span className="sm:hidden">Profile</span>
+            <User className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>Profile</span>
           </Link>
 
           {/* In-app Notifications */}
