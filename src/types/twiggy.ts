@@ -88,6 +88,8 @@ export interface DishItem {
 
 export interface CartItemView {
   dishId: string;
+  restaurantId?: string;
+  restaurantName?: string;
   name: string;
   unitPrice: number;
   quantity: number;
@@ -99,6 +101,21 @@ export interface CartItemView {
   specialInstructions: string;
 }
 
+export interface CartRestaurantGroup {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  isOpen: boolean;
+  openHours: string;
+  subtotal: number;
+  taxAmount: number;
+  deliveryFee: number;
+  totalAmount: number;
+  estimatedEtaMinutes: number;
+  items: CartItemView[];
+}
+
 export interface CartState {
   restaurant: {
     id: string;
@@ -108,6 +125,8 @@ export interface CartState {
     isOpen: boolean;
     openHours: string;
   } | null;
+  restaurants?: CartRestaurantGroup[];
+  isMultiRestaurant?: boolean;
   items: CartItemView[];
   subtotal: number;
   taxAmount: number;
@@ -130,6 +149,8 @@ export interface PreviewState {
   warnings: string[];
   summary: {
     restaurant: NonNullable<CartState["restaurant"]>;
+    restaurants?: CartRestaurantGroup[];
+    isMultiRestaurant?: boolean;
     deliveryAddress: string;
     items: CartItemView[];
     subtotal: number;

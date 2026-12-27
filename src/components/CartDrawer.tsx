@@ -182,120 +182,185 @@ export function CartDrawer({
                     </div>
                   ) : (
                     <>
-                      <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-3">
-                        <div>
-                          <p className="text-sm font-bold text-[#1C1917]">
-                            {cart.restaurant?.name}
-                          </p>
-                          <p className="text-xs text-[#78716C]">
-                            {cart.restaurant?.cuisine} · ETA{" "}
-                            <span className="font-mono tabular-nums">
-                              {cart.estimatedEtaMinutes ?? "–"} min
-                            </span>
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void onClearCart()}
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[#B91C1C] hover:bg-[#B91C1C]/10"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" /> Clear
-                        </button>
-                      </div>
-
-                      <ul className="divide-y divide-[var(--border-hairline)]">
-                        {cart.items.map((item) => (
-                          <li
-                            key={item.dishId}
-                            className="flex items-center justify-between gap-3 py-3"
-                          >
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-medium text-[#1C1917]">
-                                {item.name}
-                              </p>
-                              <p className="font-mono text-xs tabular-nums text-[#78716C]">
-                                ₹{item.unitPrice} × {item.quantity}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-2.5">
-                              <span className="font-mono text-sm font-semibold tabular-nums text-[#1C1917]">
-                                ₹{item.lineTotal}
-                              </span>
-                              <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#15803D] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-xs font-bold text-[#15803D] shadow-xs">
-                                <button
-                                  type="button"
-                                  aria-label={`Decrease quantity of ${item.name}`}
-                                  onClick={() =>
-                                    onSetDishQty
-                                      ? void onSetDishQty(item.dishId, item.quantity - 1)
-                                      : void onAddQuantity(item.dishId, -1)
-                                  }
-                                  className="flex h-5 w-5 items-center justify-center rounded transition hover:bg-[#DCFCE7] active:scale-90"
-                                >
-                                  <Minus className="h-3 w-3" />
-                                </button>
-                                <span className="min-w-[1.5ch] text-center tabular-nums">
-                                  {item.quantity}
-                                </span>
-                                <button
-                                  type="button"
-                                  aria-label={`Increase quantity of ${item.name}`}
-                                  onClick={() =>
-                                    onSetDishQty
-                                      ? void onSetDishQty(item.dishId, item.quantity + 1)
-                                      : void onAddQuantity(item.dishId, 1)
-                                  }
-                                  className="flex h-5 w-5 items-center justify-center rounded transition hover:bg-[#DCFCE7] active:scale-90"
-                                >
-                                  <Plus className="h-3 w-3" />
-                                </button>
+                      {(() => {
+                        const groups =
+                          cart.restaurants && cart.restaurants.length > 0
+                            ? cart.restaurants
+                            : cart.restaurant
+                              ? [
+                                  {
+                                    ...cart.restaurant,
+                                    subtotal: cart.subtotal,
+                                    taxAmount: cart.taxAmount,
+                                    deliveryFee: cart.deliveryFee,
+                                    totalAmount: cart.totalAmount,
+                                    estimatedEtaMinutes:
+                                      cart.estimatedEtaMinutes ?? 28,
+                                    items: cart.items,
+                                  },
+                                ]
+                              : [];
+                        return (
+                          <>
+                            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-3">
+                              <div>
+                                <p className="text-sm font-bold text-[#1C1917]">
+                                  {groups.length > 1
+                                    ? `${groups.length} Restaurants in Cart`
+                                    : groups[0]?.name ?? cart.restaurant?.name}
+                                </p>
+                                <p className="text-xs text-[#78716C]">
+                                  {groups.length > 1
+                                    ? `Separate kitchen orders · Max ETA `
+                                    : `${groups[0]?.cuisine ?? cart.restaurant?.cuisine ?? ""} · ETA `}
+                                  <span className="font-mono tabular-nums">
+                                    {cart.estimatedEtaMinutes ?? "–"} min
+                                  </span>
+                                </p>
                               </div>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void onClearCart()}
+                                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[#B91C1C] hover:bg-[#B91C1C]/10"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Clear
+                              </button>
                             </div>
-                          </li>
-                        ))}
-                      </ul>
 
-                      {/* Bill Breakdown */}
-                      <div className="space-y-1.5 rounded-xl bg-[#FAF8F5] p-4 text-xs">
-                        <div className="flex justify-between text-[#57534E]">
-                          <span>Item total</span>
-                          <span className="font-mono tabular-nums">
-                            ₹{cart.subtotal}
-                          </span>
-                        </div>
-                        <div className="flex justify-between text-[#57534E]">
-                          <span>Delivery fee</span>
-                          <span className="font-mono tabular-nums">
-                            ₹{cart.deliveryFee}
-                          </span>
-                        </div>
-                        <div className="flex justify-between text-[#57534E]">
-                          <span>Taxes & charges (5% GST)</span>
-                          <span className="font-mono tabular-nums">
-                            ₹{cart.taxAmount}
-                          </span>
-                        </div>
-                        <div className="flex justify-between border-t border-[var(--border-hairline)] pt-2 text-sm font-bold text-[#1C1917]">
-                          <span>To pay</span>
-                          <span className="font-mono tabular-nums">
-                            ₹{cart.totalAmount}
-                          </span>
-                        </div>
-                        {cartNutrition && (
-                          <div className="border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[#57534E]">
-                            <div className="flex justify-between font-medium">
-                              <span>Estimated meal total</span>
-                              <span className="font-mono tabular-nums text-[#15803D]">
-                                {cartNutrition.kcalLabel}
-                              </span>
+                            <div className="space-y-4">
+                              {groups.map((group) => (
+                                <div key={group.id}>
+                                  {groups.length > 1 && (
+                                    <div className="mb-1.5 flex items-center justify-between rounded-lg bg-[#FFF7ED] px-2.5 py-1.5 text-[11px]">
+                                      <span className="font-bold text-[#9A3412]">
+                                        {group.name}
+                                      </span>
+                                      <span className="font-mono text-[#78716C]">
+                                        {group.estimatedEtaMinutes} min · ₹{group.subtotal}
+                                      </span>
+                                    </div>
+                                  )}
+                                  <ul className="divide-y divide-[var(--border-hairline)]">
+                                    {group.items.map((item) => (
+                                      <li
+                                        key={item.dishId}
+                                        className="flex items-center justify-between gap-3 py-3"
+                                      >
+                                        <div className="min-w-0">
+                                          <p className="truncate text-sm font-medium text-[#1C1917]">
+                                            {item.name}
+                                          </p>
+                                          <p className="font-mono text-xs tabular-nums text-[#78716C]">
+                                            ₹{item.unitPrice} × {item.quantity}
+                                          </p>
+                                        </div>
+                                        <div className="flex items-center gap-2.5">
+                                          <span className="font-mono text-sm font-semibold tabular-nums text-[#1C1917]">
+                                            ₹{item.lineTotal}
+                                          </span>
+                                          <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#15803D] bg-[#FFFFFF] px-1.5 py-0.5 font-mono text-xs font-bold text-[#15803D] shadow-xs">
+                                            <button
+                                              type="button"
+                                              aria-label={`Decrease quantity of ${item.name}`}
+                                              onClick={() =>
+                                                onSetDishQty
+                                                  ? void onSetDishQty(
+                                                      item.dishId,
+                                                      item.quantity - 1,
+                                                    )
+                                                  : void onAddQuantity(
+                                                      item.dishId,
+                                                      -1,
+                                                    )
+                                              }
+                                              className="flex h-5 w-5 items-center justify-center rounded transition hover:bg-[#DCFCE7] active:scale-90"
+                                            >
+                                              <Minus className="h-3 w-3" />
+                                            </button>
+                                            <span className="min-w-[1.5ch] text-center tabular-nums">
+                                              {item.quantity}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              aria-label={`Increase quantity of ${item.name}`}
+                                              onClick={() =>
+                                                onSetDishQty
+                                                  ? void onSetDishQty(
+                                                      item.dishId,
+                                                      item.quantity + 1,
+                                                    )
+                                                  : void onAddQuantity(
+                                                      item.dishId,
+                                                      1,
+                                                    )
+                                              }
+                                              className="flex h-5 w-5 items-center justify-center rounded transition hover:bg-[#DCFCE7] active:scale-90"
+                                            >
+                                              <Plus className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              ))}
                             </div>
-                            <p className="mt-0.5 text-[10px] text-[#78716C]">
-                              {cartNutrition.disclaimer}
-                            </p>
-                          </div>
-                        )}
-                      </div>
+
+                            {/* Bill Breakdown */}
+                            <div className="space-y-1.5 rounded-xl bg-[#FAF8F5] p-4 text-xs">
+                              <div className="flex justify-between text-[#57534E]">
+                                <span>
+                                  Item total
+                                  {groups.length > 1
+                                    ? ` (${groups.length} kitchens)`
+                                    : ""}
+                                </span>
+                                <span className="font-mono tabular-nums">
+                                  ₹{cart.subtotal}
+                                </span>
+                              </div>
+                              <div className="flex justify-between text-[#57534E]">
+                                <span>
+                                  Delivery fee
+                                  {groups.length > 1
+                                    ? ` (₹30 × ${groups.length})`
+                                    : ""}
+                                </span>
+                                <span className="font-mono tabular-nums">
+                                  ₹{cart.deliveryFee}
+                                </span>
+                              </div>
+                              <div className="flex justify-between text-[#57534E]">
+                                <span>Taxes & charges (5% GST)</span>
+                                <span className="font-mono tabular-nums">
+                                  ₹{cart.taxAmount}
+                                </span>
+                              </div>
+                              <div className="flex justify-between border-t border-[var(--border-hairline)] pt-2 text-sm font-bold text-[#1C1917]">
+                                <span>To pay</span>
+                                <span className="font-mono tabular-nums">
+                                  ₹{cart.totalAmount}
+                                </span>
+                              </div>
+                              {cartNutrition && (
+                                <div className="border-t border-[var(--border-hairline)] pt-2 text-[11px] text-[#57534E]">
+                                  <div className="flex justify-between font-medium">
+                                    <span>Estimated meal total</span>
+                                    <span className="font-mono tabular-nums text-[#15803D]">
+                                      {cartNutrition.kcalLabel}
+                                    </span>
+                                  </div>
+                                  <p className="mt-0.5 text-[10px] text-[#78716C]">
+                                    {cartNutrition.disclaimer}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        );
+                      })()}
 
                       {/* Delivery Address */}
                       <div>

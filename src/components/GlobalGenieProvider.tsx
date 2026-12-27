@@ -12,6 +12,7 @@ import {
 } from "react";
 import { usePathname } from "next/navigation";
 import { GenieCoPilot } from "@/components/GenieCoPilot";
+import { recalculateCartOptimistic } from "@/lib/cart-optimistic";
 import type { CartState, OrderRecord } from "@/types/twiggy";
 
 interface GlobalGenieContextValue {
@@ -139,15 +140,7 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
             ? { ...i, quantity: i.quantity + 1, lineTotal: (i.quantity + 1) * i.unitPrice }
             : i,
         );
-        const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-        const taxAmount = Math.round(subtotal * 0.05);
-        const optimistic: CartState = {
-          ...prevCart,
-          items,
-          subtotal,
-          taxAmount,
-          totalAmount: subtotal + taxAmount + prevCart.deliveryFee,
-        };
+        const optimistic = recalculateCartOptimistic(prevCart, items);
         setCart(optimistic);
         window.dispatchEvent(
           new CustomEvent("twiggy:commerce-updated", {
@@ -217,18 +210,7 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
                   ? { ...i, quantity: qty, lineTotal: qty * i.unitPrice }
                   : i,
               );
-        const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-        const taxAmount = Math.round(subtotal * 0.05);
-        const deliveryFee = items.length > 0 ? prevCart.deliveryFee || 30 : 0;
-        const optimistic: CartState = {
-          ...prevCart,
-          restaurant: items.length > 0 ? prevCart.restaurant : null,
-          items,
-          subtotal,
-          taxAmount,
-          deliveryFee,
-          totalAmount: subtotal + taxAmount + deliveryFee,
-        };
+        const optimistic = recalculateCartOptimistic(prevCart, items);
         setCart(optimistic);
         window.dispatchEvent(
           new CustomEvent("twiggy:commerce-updated", {
@@ -287,9 +269,16 @@ export function GlobalGenieProvider({ children }: { children: ReactNode }) {
     const foodTotal = cart?.totalAmount ?? 0;
     const grocCount = grocerySummary?.itemCount ?? 0;
     const grocTotal = grocerySummary?.payableInr ?? 0;
+    const kitchenCount = cart?.restaurants?.length ?? (cart?.restaurant ? 1 : 0);
+    const kitchenLabel =
+      kitchenCount > 1
+        ? ` from ${kitchenCount} restaurants (${(cart?.restaurants ?? []).map((r) => r.name).join(", ")})`
+        : cart?.restaurant?.name
+          ? ` from ${cart.restaurant.name}`
+          : "";
     return [
       `ACTIVE SCREEN: ${pathname} (${describeRoute(pathname)})`,
-      `Food Cart: ${foodCount} items (₹${foodTotal}${cart?.restaurant?.name ? ` from ${cart.restaurant.name}` : ""})`,
+      `Food Cart: ${foodCount} items (₹${foodTotal}${kitchenLabel})`,
       `Grocery Cart: ${grocCount} items (₹${grocTotal})`,
     ].join(" | ");
   }, [pathname, cart, grocerySummary]);

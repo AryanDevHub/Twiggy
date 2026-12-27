@@ -139,15 +139,15 @@ export async function PATCH(req: NextRequest) {
       await prisma.cartItem.deleteMany({
         where: { cartId: cartRow.id, dishId: parsed.data.dishId },
       });
-      const remaining = await prisma.cartItem.count({
+      const remaining = await prisma.cartItem.findFirst({
         where: { cartId: cartRow.id },
+        include: { dish: { select: { restaurantId: true } } },
+        orderBy: [{ dish: { restaurantId: "asc" } }, { dishId: "asc" }],
       });
-      if (remaining === 0) {
-        await prisma.cart.update({
-          where: { id: cartRow.id },
-          data: { restaurantId: null },
-        });
-      }
+      await prisma.cart.update({
+        where: { id: cartRow.id },
+        data: { restaurantId: remaining?.dish.restaurantId ?? null },
+      });
     } else {
       await prisma.cartItem.update({
         where: { id: matching[0].id },

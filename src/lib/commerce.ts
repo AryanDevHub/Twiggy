@@ -451,25 +451,15 @@ export async function addToCart(
     ? sanitizeDescription(input.specialInstructions).slice(0, 200)
     : undefined;
 
+  // Multi-restaurant carts are allowed by default: only clear existing items
+  // when the caller explicitly passes replaceCart: true.
   if (
+    input.replaceCart &&
     existingCart &&
     existingCart.restaurantId &&
     existingCart.restaurantId !== dish.restaurantId &&
     existingCart.items.length > 0
   ) {
-    if (!input.replaceCart) {
-      throw new CommerceError(
-        "RESTAURANT_CONFLICT",
-        `Your cart already contains items from "${existingCart.restaurant?.name ?? existingCart.restaurantId}" (${existingCart.restaurantId}). Clear your cart first or pass replaceCart: true to switch to "${dish.restaurant.name}".`,
-        409,
-        {
-          currentRestaurantId: existingCart.restaurantId,
-          requestedRestaurantId: dish.restaurantId,
-        },
-      );
-    }
-
-    // Explicitly replace cart with the new restaurant
     await prisma.$transaction([
       prisma.cartItem.deleteMany({ where: { cartId: existingCart.id } }),
       prisma.cart.update({
@@ -551,15 +541,17 @@ export async function viewCart(user: User) {
     include: {
       restaurant: true,
       items: {
-        include: { dish: true },
-        orderBy: { dishId: "asc" },
+        include: { dish: { include: { restaurant: true } } },
+        orderBy: [{ dish: { restaurantId: "asc" } }, { dishId: "asc" }],
       },
     },
   });
 
-  if (!cart || !cart.restaurant || cart.items.length === 0) {
+  if (!cart || cart.items.length === 0) {
     return {
       restaurant: null,
+      restaurants: [],
+      isMultiRestaurant: false,
       items: [],
       subtotal: 0,
       taxAmount: 0,
@@ -574,52 +566,97 @@ export async function viewCart(user: User) {
     };
   }
 
-  const subtotal = cart.items.reduce(
-    (sum, item) =>
-      sum +
-      computeUnitPriceInr(item.dish.price, item.extraPricePaise ?? 0) *
-        item.quantity,
-    0,
-  );
-  const { taxAmount, deliveryFee, totalAmount } = calculateTotals(subtotal);
+  const groupMap = new Map<
+    string,
+    {
+      restaurant: typeof cart.items[number]["dish"]["restaurant"];
+      rawItems: typeof cart.items;
+    }
+  >();
 
-  const maxPrep = Math.max(...cart.items.map((item) => item.dish.prepMinutes));
-  const travelMinutes = estimateTravelMinutes(
-    { lat: cart.restaurant.lat, lng: cart.restaurant.lng },
-    { lat: user.lat, lng: user.lng },
+  for (const item of cart.items) {
+    const rid = item.dish.restaurantId;
+    const existing = groupMap.get(rid);
+    if (existing) {
+      existing.rawItems.push(item);
+    } else {
+      groupMap.set(rid, { restaurant: item.dish.restaurant, rawItems: [item] });
+    }
+  }
+
+  const restaurants = Array.from(groupMap.values()).map(
+    ({ restaurant, rawItems }) => {
+      const safeRestName = sanitizeDescription(restaurant.name);
+      const groupItems = rawItems.map((item) => {
+        const unitPrice = computeUnitPriceInr(
+          item.dish.price,
+          item.extraPricePaise ?? 0,
+        );
+        return {
+          dishId: item.dishId,
+          restaurantId: restaurant.id,
+          restaurantName: safeRestName,
+          name: sanitizeDescription(item.dish.name),
+          unitPrice,
+          quantity: item.quantity,
+          lineTotal: unitPrice * item.quantity,
+          vegType: item.dish.vegType,
+          jainFriendly: item.dish.jainFriendly,
+          allergens: item.dish.allergens,
+          imageUrl: item.dish.imageUrl,
+          isAvailable: item.dish.isAvailable,
+          specialInstructions: item.specialInstructions ?? "",
+          selectedOptions: item.selectedOptions ?? [],
+          extraPricePaise: item.extraPricePaise ?? 0,
+        };
+      });
+      const groupSubtotal = groupItems.reduce((s, i) => s + i.lineTotal, 0);
+      const groupTotals = calculateTotals(groupSubtotal);
+      const maxPrep = Math.max(...rawItems.map((i) => i.dish.prepMinutes));
+      const travelMinutes = estimateTravelMinutes(
+        { lat: restaurant.lat, lng: restaurant.lng },
+        { lat: user.lat, lng: user.lng },
+      );
+      return {
+        id: restaurant.id,
+        name: safeRestName,
+        city: restaurant.city,
+        cuisine: restaurant.cuisine,
+        isOpen: restaurant.isOpen,
+        isSuspended: restaurant.isSuspended,
+        openHours: restaurant.openHours,
+        subtotal: groupTotals.subtotal,
+        taxAmount: groupTotals.taxAmount,
+        deliveryFee: groupTotals.deliveryFee,
+        totalAmount: groupTotals.totalAmount,
+        estimatedEtaMinutes: maxPrep + travelMinutes,
+        items: groupItems,
+      };
+    },
   );
-  const estimatedEtaMinutes = maxPrep + travelMinutes;
+
+  const items = restaurants.flatMap((r) => r.items);
+  const subtotal = restaurants.reduce((sum, r) => sum + r.subtotal, 0);
+  const taxAmount = restaurants.reduce((sum, r) => sum + r.taxAmount, 0);
+  const deliveryFee = restaurants.reduce((sum, r) => sum + r.deliveryFee, 0);
+  const totalAmount = subtotal + taxAmount + deliveryFee;
+  const estimatedEtaMinutes = Math.max(
+    ...restaurants.map((r) => r.estimatedEtaMinutes),
+  );
+  const primary = restaurants[0]!;
 
   return {
     restaurant: {
-      id: cart.restaurant.id,
-      name: sanitizeDescription(cart.restaurant.name),
-      city: cart.restaurant.city,
-      cuisine: cart.restaurant.cuisine,
-      isOpen: cart.restaurant.isOpen,
-      openHours: cart.restaurant.openHours,
+      id: primary.id,
+      name: primary.name,
+      city: primary.city,
+      cuisine: primary.cuisine,
+      isOpen: primary.isOpen,
+      openHours: primary.openHours,
     },
-    items: cart.items.map((item) => {
-      const unitPrice = computeUnitPriceInr(
-        item.dish.price,
-        item.extraPricePaise ?? 0,
-      );
-      return {
-        dishId: item.dishId,
-        name: sanitizeDescription(item.dish.name),
-        unitPrice,
-        quantity: item.quantity,
-        lineTotal: unitPrice * item.quantity,
-        vegType: item.dish.vegType,
-        jainFriendly: item.dish.jainFriendly,
-        allergens: item.dish.allergens,
-        imageUrl: item.dish.imageUrl,
-        isAvailable: item.dish.isAvailable,
-        specialInstructions: item.specialInstructions ?? "",
-        selectedOptions: item.selectedOptions ?? [],
-        extraPricePaise: item.extraPricePaise ?? 0,
-      };
-    }),
+    restaurants: restaurants.map(({ isSuspended: _s, ...pub }) => pub),
+    isMultiRestaurant: restaurants.length > 1,
+    items,
     subtotal,
     taxAmount,
     deliveryFee,
@@ -631,6 +668,11 @@ export async function viewCart(user: User) {
       delta: user.budget - totalAmount,
     },
   };
+}
+
+function canonicalRestaurantHashKey(restaurantIds: string[]): string {
+  const uniqueSorted = Array.from(new Set(restaurantIds)).sort();
+  return uniqueSorted.length === 1 ? uniqueSorted[0]! : uniqueSorted.join(",");
 }
 
 export async function previewOrder(
@@ -647,11 +689,14 @@ export async function previewOrder(
     );
   }
 
-  const openCheck = validateRestaurantOpen(cartState.restaurant);
-  if (!openCheck.allowed) {
-    throw new CommerceError(openCheck.code, openCheck.reason, 409, {
-      restaurantId: cartState.restaurant.id,
-    });
+  // Re-validate every restaurant in the cart is open
+  for (const rGroup of cartState.restaurants) {
+    const openCheck = validateRestaurantOpen(rGroup);
+    if (!openCheck.allowed) {
+      throw new CommerceError(openCheck.code, openCheck.reason, 409, {
+        restaurantId: rGroup.id,
+      });
+    }
   }
 
   // Re-validate every item in the cart against availability and diet/allergen rules
@@ -684,7 +729,9 @@ export async function previewOrder(
 
   const cartHash = computeCartHash({
     userId: user.id,
-    restaurantId: cartState.restaurant.id,
+    restaurantId: canonicalRestaurantHashKey(
+      cartState.restaurants.map((r) => r.id),
+    ),
     items: cartState.items.map((item) => ({
       dishId: item.dishId,
       quantity: item.quantity,
@@ -706,6 +753,11 @@ export async function previewOrder(
   });
 
   const warnings: string[] = [];
+  if (cartState.isMultiRestaurant) {
+    warnings.push(
+      `Your cart has items from ${cartState.restaurants.length} restaurants. Separate kitchen orders will be placed together (₹${FLAT_DELIVERY_FEE} delivery per restaurant).`,
+    );
+  }
   const overUserBudget = cartState.totalAmount > user.budget;
   const overAbsoluteThreshold =
     cartState.totalAmount > EXPLICIT_APPROVAL_THRESHOLD;
@@ -732,6 +784,8 @@ export async function previewOrder(
     warnings,
     summary: {
       restaurant: cartState.restaurant,
+      restaurants: cartState.restaurants,
+      isMultiRestaurant: cartState.isMultiRestaurant,
       deliveryAddress: sanitizeDescription(input.deliveryAddress),
       items: cartState.items,
       subtotal: cartState.subtotal,
@@ -757,7 +811,7 @@ export async function placeOrder(
     );
   }
 
-  const order = await prisma.$transaction(async (tx) => {
+  const createdOrders = await prisma.$transaction(async (tx) => {
     const confirmation = await tx.orderConfirmation.findUnique({
       where: { id: confirmationId },
     });
@@ -791,13 +845,13 @@ export async function placeOrder(
       include: {
         restaurant: true,
         items: {
-          include: { dish: true },
-          orderBy: { dishId: "asc" },
+          include: { dish: { include: { restaurant: true } } },
+          orderBy: [{ dish: { restaurantId: "asc" } }, { dishId: "asc" }],
         },
       },
     });
 
-    if (!cart || !cart.restaurant || cart.items.length === 0) {
+    if (!cart || cart.items.length === 0) {
       throw new CommerceError(
         "CART_EMPTY",
         "Cannot place order because your cart is empty.",
@@ -805,47 +859,83 @@ export async function placeOrder(
       );
     }
 
-    const openCheck = validateRestaurantOpen(cart.restaurant);
-    if (!openCheck.allowed) {
-      throw new CommerceError(openCheck.code, openCheck.reason, 409);
-    }
+    const groupMap = new Map<
+      string,
+      {
+        restaurant: typeof cart.items[number]["dish"]["restaurant"];
+        items: typeof cart.items;
+      }
+    >();
 
     for (const item of cart.items) {
-      if (!item.dish.isAvailable) {
-        throw new CommerceError(
-          "DISH_UNAVAILABLE",
-          `"${sanitizeDescription(item.dish.name)}" is no longer available.`,
-          409,
-          { dishId: item.dishId },
-        );
-      }
-      const check = validateDishForUser(item.dish, user);
-      if (!check.allowed) {
-        throw new CommerceError(check.code, check.reason, 422, {
-          dishId: item.dishId,
-          conflicts: check.conflicts ?? [],
-        });
+      const rid = item.dish.restaurantId;
+      const existing = groupMap.get(rid);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        groupMap.set(rid, { restaurant: item.dish.restaurant, items: [item] });
       }
     }
 
-    const subtotal = cart.items.reduce(
-      (sum, item) =>
-        sum +
-        computeUnitPriceInr(item.dish.price, item.extraPricePaise ?? 0) *
-          item.quantity,
-      0,
-    );
-    const { totalAmount } = calculateTotals(subtotal);
+    for (const { restaurant, items } of groupMap.values()) {
+      const openCheck = validateRestaurantOpen(restaurant);
+      if (!openCheck.allowed) {
+        throw new CommerceError(openCheck.code, openCheck.reason, 409, {
+          restaurantId: restaurant.id,
+        });
+      }
+      if (restaurant.isSuspended) {
+        throw new CommerceError(
+          "RESTAURANT_CLOSED",
+          `"${sanitizeDescription(restaurant.name)}" is currently suspended and cannot accept orders.`,
+          409,
+          { restaurantId: restaurant.id },
+        );
+      }
+      for (const item of items) {
+        if (!item.dish.isAvailable) {
+          throw new CommerceError(
+            "DISH_UNAVAILABLE",
+            `"${sanitizeDescription(item.dish.name)}" is no longer available.`,
+            409,
+            { dishId: item.dishId },
+          );
+        }
+        const check = validateDishForUser(item.dish, user);
+        if (!check.allowed) {
+          throw new CommerceError(check.code, check.reason, 422, {
+            dishId: item.dishId,
+            conflicts: check.conflicts ?? [],
+          });
+        }
+      }
+    }
+
+    const groups = Array.from(groupMap.values()).map(({ restaurant, items }) => {
+      const groupSubtotal = items.reduce(
+        (sum, item) =>
+          sum +
+          computeUnitPriceInr(item.dish.price, item.extraPricePaise ?? 0) *
+            item.quantity,
+        0,
+      );
+      const groupTotals = calculateTotals(groupSubtotal);
+      return { restaurant, items, ...groupTotals };
+    });
+
+    const combinedTotalAmount = groups.reduce((s, g) => s + g.totalAmount, 0);
 
     const currentHash = computeCartHash({
       userId: user.id,
-      restaurantId: cart.restaurant.id,
+      restaurantId: canonicalRestaurantHashKey(
+        groups.map((g) => g.restaurant.id),
+      ),
       items: cart.items.map((item) => ({
         dishId: item.dishId,
         quantity: item.quantity,
         specialInstructions: item.specialInstructions ?? "",
       })),
-      totalAmount,
+      totalAmount: combinedTotalAmount,
     });
 
     if (currentHash !== confirmation.cartHash) {
@@ -870,54 +960,61 @@ export async function placeOrder(
       );
     }
 
-    const maxPrep = Math.max(...cart.items.map((item) => item.dish.prepMinutes));
-    const travelMinutes = estimateTravelMinutes(
-      { lat: cart.restaurant.lat, lng: cart.restaurant.lng },
-      { lat: user.lat, lng: user.lng },
-    );
-    const etaMinutes = maxPrep + travelMinutes;
+    const cleanAddress = sanitizeDescription(input.deliveryAddress);
+    const created = [];
 
-    const orderItems = cart.items.map((item) => {
-      const unitPrice = computeUnitPriceInr(
-        item.dish.price,
-        item.extraPricePaise ?? 0,
+    for (const group of groups) {
+      const maxPrep = Math.max(...group.items.map((item) => item.dish.prepMinutes));
+      const travelMinutes = estimateTravelMinutes(
+        { lat: group.restaurant.lat, lng: group.restaurant.lng },
+        { lat: user.lat, lng: user.lng },
       );
-      return {
-        dishId: item.dishId,
-        name: sanitizeDescription(item.dish.name),
-        unitPrice,
-        quantity: item.quantity,
-        lineTotal: unitPrice * item.quantity,
-        specialInstructions: item.specialInstructions ?? "",
-        selectedOptions: item.selectedOptions ?? [],
-        extraPricePaise: item.extraPricePaise ?? 0,
-      };
-    });
+      const etaMinutes = maxPrep + travelMinutes;
 
-    const createdOrder = await tx.order.create({
-      data: {
-        userId: user.id,
-        restaurantId: cart.restaurant.id,
-        items: orderItems as unknown as Prisma.InputJsonValue,
-        totalAmount,
-        deliveryAddress: sanitizeDescription(input.deliveryAddress),
-        status: "PLACED",
-        etaMinutes,
-      },
-      include: { restaurant: true },
-    });
+      const orderItems = group.items.map((item) => {
+        const unitPrice = computeUnitPriceInr(
+          item.dish.price,
+          item.extraPricePaise ?? 0,
+        );
+        return {
+          dishId: item.dishId,
+          name: sanitizeDescription(item.dish.name),
+          unitPrice,
+          quantity: item.quantity,
+          lineTotal: unitPrice * item.quantity,
+          specialInstructions: item.specialInstructions ?? "",
+          selectedOptions: item.selectedOptions ?? [],
+          extraPricePaise: item.extraPricePaise ?? 0,
+        };
+      });
 
-    await createNotificationIdempotent(
-      {
-        userId: user.id,
-        type: "ORDER_PLACED",
-        title: `Order Placed at ${sanitizeDescription(cart.restaurant.name)}`,
-        message: `Your order of ₹${totalAmount} has been placed. Estimated delivery in ${etaMinutes} min.`,
-        orderId: createdOrder.id,
-        eventKey: `order:${createdOrder.id}:PLACED`,
-      },
-      tx,
-    );
+      const createdOrder = await tx.order.create({
+        data: {
+          userId: user.id,
+          restaurantId: group.restaurant.id,
+          items: orderItems as unknown as Prisma.InputJsonValue,
+          totalAmount: group.totalAmount,
+          deliveryAddress: cleanAddress,
+          status: "PLACED",
+          etaMinutes,
+        },
+        include: { restaurant: true },
+      });
+
+      await createNotificationIdempotent(
+        {
+          userId: user.id,
+          type: "ORDER_PLACED",
+          title: `Order Placed at ${sanitizeDescription(group.restaurant.name)}`,
+          message: `Your order of ₹${group.totalAmount} has been placed. Estimated delivery in ${etaMinutes} min.`,
+          orderId: createdOrder.id,
+          eventKey: `order:${createdOrder.id}:PLACED`,
+        },
+        tx,
+      );
+
+      created.push(createdOrder);
+    }
 
     // Clear the cart
     await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
@@ -926,10 +1023,10 @@ export async function placeOrder(
       data: { restaurantId: null },
     });
 
-    return createdOrder;
+    return created;
   }, { maxWait: 10000, timeout: 15000 });
 
-  return {
+  const summaries = createdOrders.map((order) => ({
     order_id: order.id,
     status: order.status,
     restaurant: {
@@ -942,6 +1039,16 @@ export async function placeOrder(
     deliveryAddress: order.deliveryAddress,
     etaMinutes: order.etaMinutes,
     createdAt: order.createdAt.toISOString(),
+  }));
+
+  const primary = summaries[0]!;
+  const combinedTotalAmount = summaries.reduce((s, o) => s + o.totalAmount, 0);
+
+  return {
+    ...primary,
+    combinedTotalAmount,
+    isMultiRestaurant: summaries.length > 1,
+    orders: summaries,
   };
 }
 

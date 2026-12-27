@@ -24,6 +24,7 @@ import {
   UtensilsCrossed,
   Wallet,
 } from "lucide-react";
+import { recalculateCartOptimistic } from "@/lib/cart-optimistic";
 import type { CartState } from "@/types/twiggy";
 
 interface GroceryCartDTO {
@@ -106,6 +107,12 @@ interface PlacedFoodOrderDTO {
   etaMinutes: number;
   status: string;
   deliveryAddress: string;
+  subOrders?: Array<{
+    id: string;
+    restaurantName: string;
+    totalAmount: number;
+    etaMinutes: number;
+  }>;
 }
 
 type PaymentUiChoice = "UPI" | "CARD" | "COD" | "WALLET";
@@ -599,7 +606,16 @@ export default function CheckoutPage() {
   }, []);
 
   useEffect(() => {
-    const onUpdated = () => void loadAll(appliedCode);
+    const onUpdated = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ source?: string; cart?: CartState } | undefined>
+      ).detail;
+      if (detail?.cart) {
+        setFoodCart(detail.cart);
+        if (detail.source === "food") return;
+      }
+      void loadAll(appliedCode);
+    };
     window.addEventListener("twiggy:commerce-updated", onUpdated);
     return () =>
       window.removeEventListener("twiggy:commerce-updated", onUpdated);
@@ -636,18 +652,7 @@ export default function CheckoutPage() {
                 ? { ...i, quantity: nextQty, lineTotal: nextQty * i.unitPrice }
                 : i,
             );
-      const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-      const taxAmount = Math.round(subtotal * 0.05);
-      const deliveryFee = items.length > 0 ? prevFood.deliveryFee || 30 : 0;
-      const optimistic: CartState = {
-        ...prevFood,
-        restaurant: items.length > 0 ? prevFood.restaurant : null,
-        items,
-        subtotal,
-        taxAmount,
-        deliveryFee,
-        totalAmount: subtotal + taxAmount + deliveryFee,
-      };
+      const optimistic = recalculateCartOptimistic(prevFood, items);
       setFoodCart(optimistic);
       window.dispatchEvent(
         new CustomEvent("twiggy:commerce-updated", {
@@ -721,6 +726,26 @@ export default function CheckoutPage() {
 
   const hasGrocery = (groceryCart?.items.length ?? 0) > 0;
   const hasFood = (foodCart?.items.length ?? 0) > 0;
+  const foodGroups = useMemo(() => {
+    if (!foodCart || foodCart.items.length === 0) return [];
+    if (foodCart.restaurants && foodCart.restaurants.length > 0) {
+      return foodCart.restaurants;
+    }
+    if (foodCart.restaurant) {
+      return [
+        {
+          ...foodCart.restaurant,
+          subtotal: foodCart.subtotal,
+          taxAmount: foodCart.taxAmount,
+          deliveryFee: foodCart.deliveryFee,
+          totalAmount: foodCart.totalAmount,
+          estimatedEtaMinutes: foodCart.estimatedEtaMinutes ?? 28,
+          items: foodCart.items,
+        },
+      ];
+    }
+    return [];
+  }, [foodCart]);
 
   const bill = useMemo(() => {
     const foodSubtotal = hasFood ? foodCart?.subtotal ?? 0 : 0;
@@ -808,16 +833,42 @@ export default function CheckoutPage() {
           setError(ordData?.message ?? "Could not place restaurant order.");
           return;
         }
+        const ordList = (
+          Array.isArray(ordData.orders) && ordData.orders.length > 0
+            ? ordData.orders
+            : [ordData]
+        ) as Array<{
+          order_id?: string;
+          id?: string;
+          restaurant?: { name?: string };
+          totalAmount?: number;
+          etaMinutes?: number;
+          status?: string;
+        }>;
+        const primary = ordList[0] ?? {};
+        const subOrders = ordList.map((o) => ({
+          id: o.order_id ?? o.id ?? prevData.confirmation_id,
+          restaurantName: o.restaurant?.name ?? "Kitchen",
+          totalAmount: o.totalAmount ?? 0,
+          etaMinutes: o.etaMinutes ?? 28,
+        }));
         nextFoodOrder = {
-          id: ordData.order?.id ?? prevData.confirmation_id,
+          id: subOrders[0]?.id ?? prevData.confirmation_id,
           restaurantName:
-            foodCart?.restaurant?.name ??
-            ordData.order?.restaurantName ??
-            "Kitchen",
-          totalAmount: ordData.order?.totalAmount ?? foodCart?.totalAmount ?? 0,
-          etaMinutes: ordData.order?.etaMinutes ?? foodCart?.estimatedEtaMinutes ?? 28,
-          status: ordData.order?.status ?? "PLACED",
+            subOrders.length > 1
+              ? subOrders.map((s) => s.restaurantName).join(" + ")
+              : subOrders[0]?.restaurantName ??
+                foodCart?.restaurant?.name ??
+                "Kitchen",
+          totalAmount:
+            ordData.combinedTotalAmount ??
+            foodCart?.totalAmount ??
+            primary.totalAmount ??
+            0,
+          etaMinutes: Math.max(...subOrders.map((s) => s.etaMinutes), 28),
+          status: primary.status ?? "PLACED",
           deliveryAddress: address,
+          subOrders,
         };
       }
 
@@ -922,12 +973,25 @@ export default function CheckoutPage() {
                       : "Order Confirmed & Rider Assigned!"}
                   </h1>
                   <p className="text-xs text-[#57534E]">
-                    {placedFoodOrder && (
-                      <span>
-                        Food Order{" "}
-                        <strong className="font-mono">{placedFoodOrder.id}</strong>
-                      </span>
-                    )}
+                    {placedFoodOrder &&
+                      (placedFoodOrder.subOrders &&
+                      placedFoodOrder.subOrders.length > 1 ? (
+                        <span>
+                          Food Orders:{" "}
+                          {placedFoodOrder.subOrders.map((s, idx) => (
+                            <span key={s.id}>
+                              {idx > 0 ? ", " : ""}
+                              <strong className="font-mono">{s.id}</strong> (
+                              {s.restaurantName})
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        <span>
+                          Food Order{" "}
+                          <strong className="font-mono">{placedFoodOrder.id}</strong>
+                        </span>
+                      ))}
                     {placedFoodOrder && placedGroceryOrder && " · "}
                     {placedGroceryOrder && (
                       <span>
@@ -993,69 +1057,80 @@ export default function CheckoutPage() {
                 </div>
               )}
 
-              {/* Restaurant Food Cart Section */}
-              {hasFood && foodCart && (
-                <section className="rounded-2xl border border-[var(--border-hairline)] bg-white p-5">
-                  <div className="mb-4 flex items-center justify-between">
-                    <h2 className="inline-flex items-center gap-2 font-serif text-lg font-bold">
-                      <UtensilsCrossed className="h-4 w-4 text-[#EA580C]" />
-                      {foodCart.restaurant?.name ?? "Restaurant Order"}
-                    </h2>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF7ED] px-2.5 py-0.5 text-[11px] font-semibold text-[#9A3412]">
-                      <Clock className="h-3 w-3" />
-                      {foodCart.estimatedEtaMinutes ?? 28} mins
-                    </span>
-                  </div>
-
-                  <div className="divide-y divide-[var(--border-hairline)]">
-                    {foodCart.items.map((item) => (
-                      <div
-                        key={item.dishId}
-                        className="flex items-center justify-between gap-3 py-3"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-bold text-[#1C1917]">
-                            {item.name}
-                          </p>
-                          <p className="text-xs text-[#78716C]">
-                            ₹{item.unitPrice} each
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] px-1.5 py-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void mutateFoodQty(item.dishId, item.quantity - 1)
-                            }
-                            aria-label={`Decrease ${item.name}`}
-                            className="rounded p-1 hover:bg-[#FAF8F5]"
-                          >
-                            <Minus className="h-3 w-3" />
-                          </button>
-                          <span className="w-5 text-center text-xs font-bold tabular-nums">
-                            {item.quantity}
+              {/* Restaurant Food Cart Sections (supports multiple restaurants) */}
+              {hasFood &&
+                foodGroups.map((group) => (
+                  <section
+                    key={group.id}
+                    className="rounded-2xl border border-[var(--border-hairline)] bg-white p-5"
+                  >
+                    <div className="mb-4 flex items-center justify-between gap-2">
+                      <h2 className="inline-flex items-center gap-2 font-serif text-lg font-bold">
+                        <UtensilsCrossed className="h-4 w-4 text-[#EA580C]" />
+                        {group.name}
+                      </h2>
+                      <div className="flex items-center gap-2">
+                        {foodGroups.length > 1 && (
+                          <span className="rounded-full bg-[#FAF8F5] px-2.5 py-0.5 text-[11px] font-semibold text-[#57534E]">
+                            Subtotal ₹{group.subtotal}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void mutateFoodQty(item.dishId, item.quantity + 1)
-                            }
-                            aria-label={`Increase ${item.name}`}
-                            className="rounded p-1 hover:bg-[#FAF8F5]"
-                          >
-                            <Plus className="h-3 w-3" />
-                          </button>
-                        </div>
-
-                        <p className="w-16 text-right text-sm font-bold tabular-nums">
-                          ₹{item.lineTotal}
-                        </p>
+                        )}
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF7ED] px-2.5 py-0.5 text-[11px] font-semibold text-[#9A3412]">
+                          <Clock className="h-3 w-3" />
+                          {group.estimatedEtaMinutes} mins
+                        </span>
                       </div>
-                    ))}
-                  </div>
-                </section>
-              )}
+                    </div>
+
+                    <div className="divide-y divide-[var(--border-hairline)]">
+                      {group.items.map((item) => (
+                        <div
+                          key={item.dishId}
+                          className="flex items-center justify-between gap-3 py-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-bold text-[#1C1917]">
+                              {item.name}
+                            </p>
+                            <p className="text-xs text-[#78716C]">
+                              ₹{item.unitPrice} each
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] px-1.5 py-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void mutateFoodQty(item.dishId, item.quantity - 1)
+                              }
+                              aria-label={`Decrease ${item.name}`}
+                              className="rounded p-1 hover:bg-[#FAF8F5]"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="w-5 text-center text-xs font-bold tabular-nums">
+                              {item.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void mutateFoodQty(item.dishId, item.quantity + 1)
+                              }
+                              aria-label={`Increase ${item.name}`}
+                              className="rounded p-1 hover:bg-[#FAF8F5]"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+
+                          <p className="w-16 text-right text-sm font-bold tabular-nums">
+                            ₹{item.lineTotal}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                ))}
 
               {/* Grocery Cart Items */}
               <section className="rounded-2xl border border-[var(--border-hairline)] bg-white p-5">
@@ -1440,7 +1515,12 @@ export default function CheckoutPage() {
 
                   {/* Food & Grocery Subtotals */}
                   <div className="flex justify-between">
-                    <span>Food Subtotal</span>
+                    <span>
+                      Food Subtotal
+                      {foodGroups.length > 1
+                        ? ` (${foodGroups.length} kitchens)`
+                        : ""}
+                    </span>
                     <span className="tabular-nums text-[#1C1917]">
                       ₹{bill.foodSubtotal.toFixed(2)}
                     </span>
@@ -1473,7 +1553,13 @@ export default function CheckoutPage() {
                   <div className="flex justify-between">
                     <span>
                       Delivery Fee
-                      {hasFood && hasGrocery ? " (Food + Grocery)" : ""}
+                      {foodGroups.length > 1
+                        ? hasGrocery
+                          ? ` (${foodGroups.length} kitchens + Grocery)`
+                          : ` (${foodGroups.length} kitchens × ₹30)`
+                        : hasFood && hasGrocery
+                          ? " (Food + Grocery)"
+                          : ""}
                     </span>
                     <span className="tabular-nums text-[#1C1917]">
                       ₹{bill.deliveryTotal.toFixed(2)}

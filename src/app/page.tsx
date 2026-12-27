@@ -28,6 +28,7 @@ import { MarketplaceNavbar } from "@/components/MarketplaceNavbar";
 import { MenuModal } from "@/components/MenuModal";
 import { RestaurantCard } from "@/components/RestaurantCard";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
+import { recalculateCartOptimistic } from "@/lib/cart-optimistic";
 import { VOICE_CONTROL_EVENT, type VoiceUiAction } from "@/lib/voice-control";
 import type {
   CartState,
@@ -530,15 +531,7 @@ export default function HomePage() {
             }
           : i,
       );
-      const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-      const taxAmount = Math.round(subtotal * 0.05);
-      const optimistic: CartState = {
-        ...prevCart,
-        items,
-        subtotal,
-        taxAmount,
-        totalAmount: subtotal + taxAmount + prevCart.deliveryFee,
-      };
+      const optimistic = recalculateCartOptimistic(prevCart, items);
       setCart(optimistic);
       setPreview(null);
       window.dispatchEvent(
@@ -627,18 +620,7 @@ export default function HomePage() {
                 ? { ...i, quantity: qty, lineTotal: qty * i.unitPrice }
                 : i,
             );
-      const subtotal = items.reduce((s, i) => s + i.lineTotal, 0);
-      const taxAmount = Math.round(subtotal * 0.05);
-      const deliveryFee = items.length > 0 ? prevCart.deliveryFee || 30 : 0;
-      const optimistic: CartState = {
-        ...prevCart,
-        restaurant: items.length > 0 ? prevCart.restaurant : null,
-        items,
-        subtotal,
-        taxAmount,
-        deliveryFee,
-        totalAmount: subtotal + taxAmount + deliveryFee,
-      };
+      const optimistic = recalculateCartOptimistic(prevCart, items);
       setCart(optimistic);
       setPreview(null);
       window.dispatchEvent(

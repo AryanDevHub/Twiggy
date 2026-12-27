@@ -100,7 +100,7 @@ function createMcpServerForUser(user: User): McpServer {
 
   server.tool(
     "add_to_cart",
-    "Add a dish (e.g. dishId 'D0001') to the user's cart. Deterministically enforces closed-restaurant hard block, diet hard block (veg/jain/eggetarian/nonveg), allergen hard block, and single-restaurant cart rule.",
+    "Add a dish (e.g. dishId 'D0001') to the user's cart. Multi-restaurant carts are supported (keeps existing items from other restaurants unless replaceCart: true is explicitly passed). Deterministically enforces closed-restaurant hard block, diet hard block (veg/jain/eggetarian/nonveg), and allergen hard block.",
     {
       dishId: z.string().trim().min(1),
       quantity: z.number().int().min(1).max(20).default(1),
