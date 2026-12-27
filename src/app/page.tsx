@@ -17,8 +17,10 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Users,
 } from "lucide-react";
 import { CartDrawer } from "@/components/CartDrawer";
+import { GroupOrderLauncherModal } from "@/components/GroupOrderLauncherModal";
 import { useGlobalGenie } from "@/components/GlobalGenieProvider";
 import {
   GenieWaiterInline,
@@ -159,6 +161,7 @@ export default function HomePage() {
 
   const { setGenieOpen, triggerHappy } = useGlobalGenie();
   const [cartOpen, setCartOpen] = useState(false);
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [showSplash, setShowSplash] = useState(false);
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
@@ -935,14 +938,24 @@ export default function HomePage() {
                   </div>
 
                   <div className="flex flex-col items-start gap-3 sm:items-end">
-                    <button
-                      type="button"
-                      onClick={() => setGenieOpen(true)}
-                      className="inline-flex shrink-0 items-center gap-2 rounded-full bg-[#FFFFFF] px-5 py-2.5 text-sm font-bold text-[#1C1917] shadow-md transition-transform hover:scale-[1.03] active:scale-[0.98]"
-                    >
-                      <Sparkles className="h-4 w-4 text-[#EA580C]" />
-                      Ask Genie AI
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setGroupModalOpen(true)}
+                        className="inline-flex shrink-0 items-center gap-2 rounded-full border border-white/40 bg-black/35 px-4 py-2.5 text-sm font-bold text-white backdrop-blur-md transition hover:bg-black/50 active:scale-[0.98]"
+                      >
+                        <Users className="h-4 w-4 text-[#FDBA74]" />
+                        Group Order
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGenieOpen(true)}
+                        className="inline-flex shrink-0 items-center gap-2 rounded-full bg-[#FFFFFF] px-5 py-2.5 text-sm font-bold text-[#1C1917] shadow-md transition-transform hover:scale-[1.03] active:scale-[0.98]"
+                      >
+                        <Sparkles className="h-4 w-4 text-[#EA580C]" />
+                        Ask Genie AI
+                      </button>
+                    </div>
 
                     <div
                       aria-label="Hero dish slide selector"
@@ -1302,6 +1315,11 @@ export default function HomePage() {
           onPreviewOrder={handlePreviewOrder}
           onPlaceOrder={handlePlaceOrder}
           onCancelOrder={handleCancelOrder}
+        />
+
+        <GroupOrderLauncherModal
+          open={groupModalOpen}
+          onClose={() => setGroupModalOpen(false)}
         />
 
         {/* Policy Block & Action Toast Notification */}

@@ -3,9 +3,12 @@ import { z } from "zod";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { createGroupOrder, GroupOrderError } from "@/lib/group-orders";
 
-const CreateGroupSchema = z.object({
-  restaurantId: z.string().trim().min(1),
-});
+const CreateGroupSchema = z
+  .object({
+    restaurantId: z.string().trim().min(1).optional(),
+  })
+  .optional()
+  .default({});
 
 export async function POST(req: NextRequest) {
   const user = await getAuthenticatedUser(req);
@@ -16,9 +19,10 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let body: unknown;
+  let body: unknown = {};
   try {
-    body = await req.json();
+    const raw = await req.text();
+    body = raw ? JSON.parse(raw) : {};
   } catch {
     return NextResponse.json({ error: "INVALID_JSON" }, { status: 400 });
   }

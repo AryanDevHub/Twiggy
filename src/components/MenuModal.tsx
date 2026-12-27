@@ -10,7 +10,6 @@ import {
   Plus,
   Search,
   Star,
-  Users,
   UtensilsCrossed,
   X,
 } from "lucide-react";
@@ -39,7 +38,6 @@ export function MenuModal({
   onSetDishQty,
 }: MenuModalProps) {
   const router = useRouter();
-  const [creatingGroup, setCreatingGroup] = useState(false);
   const [dishes, setDishes] = useState<DishItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -204,38 +202,6 @@ export function MenuModal({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  {restaurant.isOpen && (
-                    <button
-                      type="button"
-                      disabled={creatingGroup}
-                      onClick={async () => {
-                        setCreatingGroup(true);
-                        try {
-                          const res = await fetch("/api/group-orders", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ restaurantId: restaurant.id }),
-                          });
-                          const data = (await res.json()) as {
-                            groupOrder?: { sharePath: string };
-                            message?: string;
-                          };
-                          if (res.ok && data.groupOrder?.sharePath) {
-                            onClose();
-                            router.push(data.groupOrder.sharePath);
-                          } else {
-                            setError(data.message ?? "Could not start group order.");
-                          }
-                        } finally {
-                          setCreatingGroup(false);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full border border-[#EA580C]/35 bg-[#FFF7ED] px-3 py-1.5 text-[11px] font-bold text-[#9A3412] hover:bg-[#FFEDD5] disabled:opacity-50"
-                    >
-                      <Users className="h-3.5 w-3.5" />
-                      {creatingGroup ? "Starting…" : "Group Order"}
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={onClose}

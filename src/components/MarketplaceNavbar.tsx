@@ -13,9 +13,11 @@ import {
   ShoppingBag,
   ShoppingBasket,
   User,
+  Users,
   Utensils,
   X,
 } from "lucide-react";
+import { GroupOrderLauncherModal } from "@/components/GroupOrderLauncherModal";
 import {
   ALLERGENS,
   CITIES,
@@ -68,6 +70,7 @@ export function MarketplaceNavbar({
   onOpenCart,
 }: MarketplaceNavbarProps) {
   const [profileOpen, setProfileOpen] = useState(false);
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
 
   const toggleAllergen = (allergen: string) => {
     if (!profile) return;
@@ -365,6 +368,17 @@ export function MarketplaceNavbar({
             <span>Grocery</span>
           </Link>
 
+          {/* Group Order Link / Launcher */}
+          <button
+            type="button"
+            onClick={() => setGroupModalOpen(true)}
+            title="Start or Join a Group Order"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#EA580C]/25 bg-[#FFF7ED] px-3 py-2 text-xs font-semibold text-[#9A3412] transition-colors hover:bg-[#FFEDD5]"
+          >
+            <Users className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>Group</span>
+          </button>
+
           {/* Your Orders & Order History Link */}
           <Link
             href="/orders"
@@ -404,6 +418,10 @@ export function MarketplaceNavbar({
           </button>
         </div>
       </div>
+      <GroupOrderLauncherModal
+        open={groupModalOpen}
+        onClose={() => setGroupModalOpen(false)}
+      />
     </header>
   );
 }
