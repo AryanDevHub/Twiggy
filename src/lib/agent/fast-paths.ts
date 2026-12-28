@@ -153,9 +153,11 @@ export async function tryDeterministicFastPath(input: {
     };
   }
 
-  // 1d. Cancel without explicit order ID ("Cancel it.")
+  // 1d. Cancel without explicit order ID ("Cancel it.") — never hijack quoted/negated/explain prompts
   if (
     !voiceMode &&
+    !intent.isNegatedCommand &&
+    !/\b(quot(?:e|ing)|explain|meaning of|what does.*mean)\b/i.test(rawText) &&
     (intent.intentType === "CANCEL_ORDER" ||
       /^(?:please\s+)?cancel\s+(?:it|that|this|my\s+order|the\s+order)[.!?\s]*$/i.test(
         rawText.trim(),

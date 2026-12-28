@@ -686,6 +686,9 @@ export function createGroundedResponseStream(
             `e:${JSON.stringify({ finishReason: "error", isContinued: false })}\n`,
           ),
         );
+        controller.enqueue(
+          encoder.encode(`d:${JSON.stringify({ finishReason: "error" })}\n`),
+        );
         const validation: GroundingValidationResult =
           allViolations.length > 0
             ? { grounded: false, violations: allViolations }

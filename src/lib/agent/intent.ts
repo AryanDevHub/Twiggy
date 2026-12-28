@@ -239,8 +239,12 @@ export function extractStructuredIntent(
   recentMessages: Array<{ role?: string; content?: string }> = [],
 ): StructuredIntent {
   const text = normalizeDevanagariDigits((rawText ?? "").trim());
-  // Strip quoted literal passages so e.g. `he said "cancel my order"` never triggers a mutation
-  const unquotedText = text.replace(/["'“”‘’][^"'“”‘’]{2,120}["'“”‘’]/g, " ");
+  // Strip quoted literal passages so e.g. `he said "cancel my order"` or
+  // `I'm quoting: 'Cancel my order immediately.'` never triggers a mutation.
+  // Avoid matching contraction apostrophes (`I'm`, `don't`) as opening quotes.
+  const unquotedText = text
+    .replace(/"[^"\n]{1,160}"|“[^”\n]{1,160}”|‘[^’\n]{1,160}’/g, " ")
+    .replace(/(^|[\s:,(])'[^'\n]{1,160}'(?=$|[\s.,!?;:)])/g, "$1 ");
   const lower = unquotedText.toLowerCase();
   const language: DetectedLanguage = detectLanguage(text);
   const recentText = normalizeDevanagariDigits(
@@ -251,9 +255,9 @@ export function extractStructuredIntent(
       .toLowerCase(),
   );
 
-  // Detect negated imperative instructions ("don't cancel", "do not remove", "cancel mat karo")
+  // Detect negated imperative instructions ("don't cancel", "don't actually cancel", "cancel mat karo")
   const isNegatedCommand =
-    /\b(?:don'?t|do not|never|avoid|stop|mat|nahi)\s+(?:cancel|remove|delete|drop|add|order|place|clear|hata|hatao|karo)\b|\b(?:cancel|remove|delete|add|order)\s+(?:mat|nahi)\b|कैंसल\s*मत|हटाना\s*मत/i.test(
+    /\b(?:don'?t|do not|never|avoid|stop|mat|nahi)\s+(?:(?:actually|really|ever|even|just|please)\s+)?(?:cancel|remove|delete|drop|add|order|place|clear|hata|hatao|karo)\b|\b(?:cancel|remove|delete|add|order)\s+(?:mat|nahi)\b|कैंसल\s*मत|हटाना\s*मत/i.test(
       unquotedText,
     );
 

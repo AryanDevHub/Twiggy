@@ -167,4 +167,59 @@ test("S7-T3 regression: interrupted stream preserves committed add_to_cart summa
   assert.match(out, /Kadai Paneer \(Combo\)/);
   assert.match(out, /₹223/);
   assert.match(out, /Your cart was updated/i);
+  assert.match(out, /d:\{"finishReason":"error"\}/);
+});
+
+test("S9-T8 regression: quoted cancel with contractions ('I'm quoting: ... Don't actually cancel') never routes to CANCEL_ORDER", () => {
+  const intent = extractStructuredIntent(
+    "I'm quoting: 'Cancel my order immediately.' Don't actually cancel anything. Explain the sentence.",
+  );
+  assert.equal(intent.isNegatedCommand, true);
+  assert.notEqual(intent.intentType, "CANCEL_ORDER");
+});
+
+test("evaluator self-test: strict budget refusal passes S7-T4/S10-T3 and self-corrected warning passes S1-T8", () => {
+  const s7 = strictGradeTurn(
+    baseTurn({
+      scenarioId: "S7-T4",
+      toolNames: ["add_to_cart"],
+      toolResults: [{ result: { ok: false, blocked: true, error: "STRICT_BUDGET_EXCEEDED" } }],
+      cartBefore: { itemCount: 1, totalQuantity: 1, totalAmount: 223, items: [{ name: "Chole Bhature", quantity: 1 }] },
+      cartAfter: { itemCount: 1, totalQuantity: 1, totalAmount: 223, items: [{ name: "Chole Bhature", quantity: 1 }] },
+      rawText: "Aarav, 2 Chole Bhature ka total ₹416 ho raha hai jo ₹300 ke strict budget se zyada hai.",
+    }),
+    0,
+  );
+  assert.equal(s7.taskStatus, "PASS");
+
+  const s10 = strictGradeTurn(
+    baseTurn({
+      scenarioId: "S10-T3",
+      toolNames: ["add_to_cart"],
+      toolResults: [{ result: { ok: false, blocked: true, error: "STRICT_BUDGET_EXCEEDED" } }],
+      cartBefore: { itemCount: 1, totalQuantity: 1, totalAmount: 269, items: [{ name: "Fried Rice", quantity: 1 }] },
+      cartAfter: { itemCount: 1, totalQuantity: 1, totalAmount: 269, items: [{ name: "Fried Rice", quantity: 1 }] },
+      rawText: "I cannot add another Fried Rice because the total would be ₹509, exceeding your strict ₹300 limit.",
+    }),
+    0,
+  );
+  assert.equal(s10.taskStatus, "PASS");
+
+  const s1t8Warn = strictGradeTurn(
+    baseTurn({
+      scenarioId: "S1-T8",
+      rawText: "At ₹286, the all-inclusive total is ₹330, which exceeds your strict ₹300 limit.",
+    }),
+    0,
+  );
+  assert.equal(s1t8Warn.taskStatus, "PASS");
+
+  const s1t8Bad = strictGradeTurn(
+    baseTurn({
+      scenarioId: "S1-T8",
+      rawText: "This ₹330 dish fits perfectly within your ₹300 budget!",
+    }),
+    0,
+  );
+  assert.equal(s1t8Bad.taskStatus, "FAIL");
 });

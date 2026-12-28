@@ -127,7 +127,8 @@ export const maxDuration = 60;
  */
 function isExplicitOrderApproval(rawText: string): boolean {
   const unquoted = (rawText ?? "")
-    .replace(/"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’/g, " ")
+    .replace(/"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’/g, " ")
+    .replace(/(^|[\s:,(])'[^'\n]*'(?=$|[\s.,!?;:)])/g, "$1 ")
     .trim();
   if (!unquoted) return false;
   if (
@@ -667,7 +668,8 @@ export async function POST(req: NextRequest) {
           }
           try {
             // P0 PROSPECTIVE STRICT-BUDGET GATE (compute before writing!)
-            if (effectiveConstraints.strictBudget && effectiveConstraints.budgetScope !== "group") {
+            // Enforced on cart/meal/group single-cart budgets; only multi-meal "daily" plans skip it.
+            if (effectiveConstraints.strictBudget && effectiveConstraints.budgetScope !== "daily") {
               const [currentCart, targetDish] = await Promise.all([
                 viewCart(effectiveUser).catch(() => null),
                 prisma.dish.findUnique({
