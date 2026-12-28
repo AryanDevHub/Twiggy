@@ -192,7 +192,9 @@ test("streaming grounding transformer passes safe text immediately, catches fake
     out1 += dec.decode(value);
   }
   assert.equal(fakeValidationGrounded, false);
-  assert.ok(out1.includes("Verification notice"));
+  assert.equal(out1.includes("Your order has been placed"), false);
+  assert.equal(out1.includes("c9999999999999999999999"), false);
+  assert.ok(out1.includes("Verified status:"));
 
   // Case 2: Verified place_order tool result -> clean, zero warning appended
   const verifiedStream = new ReadableStream<Uint8Array>({

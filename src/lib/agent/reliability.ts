@@ -191,9 +191,12 @@ export class ToolExecutionBudget {
 
 export interface GroundingEvidence {
   placedOrderIds: string[];
+  cancelledOrderIds?: string[];
   trackedOrderIds: string[];
   previewConfirmed: boolean;
   verifiedTotalsInr: number[];
+  verifiedEtaMinutes?: number[];
+  blockedAllergens?: string[];
   verifiedDishIds: string[];
   verifiedRestaurantIds: string[];
 }
@@ -203,9 +206,22 @@ export interface GroundingValidationResult {
   violations: string[];
 }
 
+const CLAIM_PLACED_RE =
+  /\b(your order (?:has been|is) placed|order confirmed!|successfully placed your order|order successfully placed)\b/i;
+const CLAIM_CANCELLED_RE =
+  /\b(your order (?:has been|is) cancelled|order cancelled|successfully cancelled your order|cancelled your order)\b/i;
+const ORDER_ID_RE = /\b(?:c[a-z0-9]{18,30}|ord_[a-zA-Z0-9_-]{4,})\b/g;
+const CLAIM_TOTAL_RE =
+  /\b(?:total(?: payable)?|payable|grand total|final bill|order total)\s*(?:is|of|:|=)?\s*(?:₹|Rs\.?|INR)\s*(\d[\d,]*(?:\.\d{1,2})?)/gi;
+const CLAIM_ETA_RE =
+  /\b(?:eta|estimated (?:delivery|time|arrival)|arriving in|deliver(?:ed|y)? in)\s*(?:is|of|about|around|:|~)?\s*(\d{1,3})\s*(?:min|mins|minutes)\b/gi;
+const CLAIM_SAFE_RE =
+  /\b(safe for you|completely safe|allergen[- ]free|free from\s+[a-z\s-]+)\b/i;
+
 /**
  * Validates that consequential claims in assistant output (placed order confirmation,
- * order IDs, payable totals) are strictly backed by actual verified tool outcomes.
+ * cancellations, order IDs, payable totals, ETAs, allergen safety) are strictly backed
+ * by actual verified tool outcomes.
  */
 export function validateGroundedClaims(
   assistantText: string,
@@ -217,22 +233,81 @@ export function validateGroundedClaims(
   if (!text) return { grounded: true, violations };
 
   // 1. Detect fabricated order placement confirmation when no place_order tool succeeded
-  const claimsPlaced =
-    /\b(your order (?:has been|is) placed|order confirmed!|successfully placed your order|order successfully placed)\b/i.test(
-      text,
-    );
-  if (claimsPlaced && evidence.placedOrderIds.length === 0) {
+  if (CLAIM_PLACED_RE.test(text) && evidence.placedOrderIds.length === 0) {
     violations.push(
       "UNVERIFIED_ORDER_CONFIRMATION: Text claims order was placed without a verified place_order tool result.",
     );
   }
 
-  // 2. Detect fabricated order IDs (cuid / ord_ patterns)
-  const mentionedIds = text.match(/\b(?:c[a-z0-9]{18,30}|ord_[a-zA-Z0-9_-]{4,})\b/g) ?? [];
-  const allowedIds = new Set([...evidence.placedOrderIds, ...evidence.trackedOrderIds]);
+  // 2. Detect false cancellation success when no cancel_order tool succeeded
+  if (
+    CLAIM_CANCELLED_RE.test(text) &&
+    (evidence.cancelledOrderIds?.length ?? 0) === 0
+  ) {
+    violations.push(
+      "UNVERIFIED_CANCELLATION: Text claims order was cancelled without a verified cancel_order tool result.",
+    );
+  }
+
+  // 3. Detect fabricated order IDs (cuid / ord_ patterns)
+  const mentionedIds = text.match(ORDER_ID_RE) ?? [];
+  const allowedIds = new Set([
+    ...evidence.placedOrderIds,
+    ...(evidence.cancelledOrderIds ?? []),
+    ...evidence.trackedOrderIds,
+  ]);
   for (const id of mentionedIds) {
     if (!allowedIds.has(id)) {
-      violations.push(`UNGROUNDED_ORDER_ID: Mentioned order ID "${id}" not found in tool evidence.`);
+      violations.push(
+        `UNGROUNDED_ORDER_ID: Mentioned order ID "${id}" not found in tool evidence.`,
+      );
+    }
+  }
+
+  // 4. Detect mismatched payable/cart totals when verified totals exist
+  if (evidence.verifiedTotalsInr.length > 0) {
+    for (const m of text.matchAll(CLAIM_TOTAL_RE)) {
+      const claimed = Math.round(Number(m[1].replace(/,/g, "")));
+      if (!Number.isFinite(claimed)) continue;
+      const matchesAny = evidence.verifiedTotalsInr.some(
+        (v) => Math.abs(Math.round(v) - claimed) <= 1,
+      );
+      if (!matchesAny) {
+        violations.push(
+          `UNGROUNDED_TOTAL_AMOUNT: Claimed total ₹${claimed} does not match verified backend totals (${evidence.verifiedTotalsInr.map((v) => `₹${v}`).join(", ")}).`,
+        );
+      }
+    }
+  }
+
+  // 5. Detect mismatched delivery ETA estimates when verified ETA exists
+  if (evidence.verifiedEtaMinutes && evidence.verifiedEtaMinutes.length > 0) {
+    for (const m of text.matchAll(CLAIM_ETA_RE)) {
+      const claimedEta = Number(m[1]);
+      if (!Number.isFinite(claimedEta)) continue;
+      const matchesAny = evidence.verifiedEtaMinutes.some(
+        (v) => Math.abs(v - claimedEta) <= 2,
+      );
+      if (!matchesAny) {
+        violations.push(
+          `UNGROUNDED_ETA: Claimed ETA ${claimedEta} min does not match verified backend ETA (${evidence.verifiedEtaMinutes.join(", ")} min).`,
+        );
+      }
+    }
+  }
+
+  // 6. Detect unsafe allergen-free / safe-to-eat claims when tool evidence flagged blocked allergens
+  if (evidence.blockedAllergens && evidence.blockedAllergens.length > 0) {
+    if (CLAIM_SAFE_RE.test(text)) {
+      for (const a of evidence.blockedAllergens) {
+        const re = new RegExp(`\\b${a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+        if (re.test(text) || /\b(completely safe|safe for you)\b/i.test(text)) {
+          violations.push(
+            `UNSAFE_ALLERGEN_CLAIM: Text claims safety despite blocked allergen "${a}" in tool evidence.`,
+          );
+          break;
+        }
+      }
     }
   }
 
@@ -242,13 +317,50 @@ export function validateGroundedClaims(
   };
 }
 
+function isPotentiallyConsequentialText(text: string): boolean {
+  if (!text) return false;
+  return (
+    CLAIM_PLACED_RE.test(text) ||
+    CLAIM_CANCELLED_RE.test(text) ||
+    /\b(?:c[a-z0-9]{18,30}|ord_[a-zA-Z0-9_-]{4,})\b/.test(text) ||
+    /\b(?:total(?: payable)?|payable|grand total|final bill|order total)\b/i.test(text) ||
+    /\b(?:eta|estimated (?:delivery|time|arrival)|arriving in|deliver(?:ed|y)? in)\b/i.test(text) ||
+    CLAIM_SAFE_RE.test(text)
+  );
+}
+
+function scrubUnverifiedText(
+  text: string,
+  violations: string[],
+  evidence: GroundingEvidence,
+): string {
+  const firstCode = violations[0]?.split(":")[0] ?? "UNVERIFIED_CLAIM";
+  switch (firstCode) {
+    case "UNVERIFIED_ORDER_CONFIRMATION":
+      return "[Verified status: No order placement was confirmed by the backend yet. Please review your preview summary and confirm checkout before placing an order.]";
+    case "UNVERIFIED_CANCELLATION":
+      return "[Verified status: No order cancellation was confirmed by the backend. Please check Your Orders (/orders) for the live status.]";
+    case "UNGROUNDED_ORDER_ID":
+      return "[Verified status: Removed an unverified order ID. Please check Your Orders (/orders) for authoritative order references.]";
+    case "UNGROUNDED_TOTAL_AMOUNT":
+      return `[Verified status: Please rely on the authoritative backend total (${evidence.verifiedTotalsInr.map((v) => `₹${v}`).join(" / ")}).]`;
+    case "UNGROUNDED_ETA":
+      return `[Verified status: Authoritative ETA is ${(evidence.verifiedEtaMinutes ?? []).join(" / ")} min.]`;
+    case "UNSAFE_ALLERGEN_CLAIM":
+      return `[Safety guard: Blocked claim asserting safety for an allergen-restricted item (${(evidence.blockedAllergens ?? []).join(", ")}). Please choose a verified allergen-free dish.]`;
+    default:
+      return text;
+  }
+}
+
 /**
- * Wraps a Vercel AI SDK Data Stream with 0ms-delay pass-through grounding verification.
- * - Normal harmless text streams immediately with zero buffering delay.
- * - Tracks authoritative tool outcomes (`a:...`) emitted during the stream.
- * - At stream completion, runs `validateGroundedClaims()`. If unconstrained model
- *   text fabricated an order confirmation or fake Order ID, appends an explicit
- *   authoritative verification warning directly to the stream.
+ * Wraps a Vercel AI SDK Data Stream with **pre-delivery grounding enforcement**:
+ * - Harmless text streams immediately sentence-by-sentence.
+ * - Any sentence making a consequential claim (order placement, cancellation,
+ *   Order ID, payable total, ETA, allergen safety) is validated BEFORE its bytes
+ *   are flushed to the client.
+ * - Unverified/misleading sentences are scrubbed inline BEFORE reaching the client,
+ *   never appended solely as a post-hoc warning after the client already saw a lie.
  * - On stream error/interruption, emits an honest incomplete-response notice.
  */
 export function createGroundedResponseStream(
@@ -260,74 +372,168 @@ export function createGroundedResponseStream(
       evidence: GroundingEvidence;
       validation: GroundingValidationResult;
       interrupted: boolean;
-    }) => void;
+    }) => void | Promise<void>;
   },
 ): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const evidence: GroundingEvidence = {
     placedOrderIds: [...(opts?.initialEvidence?.placedOrderIds ?? [])],
+    cancelledOrderIds: [...(opts?.initialEvidence?.cancelledOrderIds ?? [])],
     trackedOrderIds: [...(opts?.initialEvidence?.trackedOrderIds ?? [])],
     previewConfirmed: Boolean(opts?.initialEvidence?.previewConfirmed),
     verifiedTotalsInr: [...(opts?.initialEvidence?.verifiedTotalsInr ?? [])],
+    verifiedEtaMinutes: [...(opts?.initialEvidence?.verifiedEtaMinutes ?? [])],
+    blockedAllergens: [...(opts?.initialEvidence?.blockedAllergens ?? [])],
     verifiedDishIds: [...(opts?.initialEvidence?.verifiedDishIds ?? [])],
     verifiedRestaurantIds: [...(opts?.initialEvidence?.verifiedRestaurantIds ?? [])],
   };
 
   let lineBuf = "";
-  let assistantText = "";
+  let pendingSentence = "";
+  let fullOriginalText = "";
+  const allViolations: string[] = [];
   const reader = source.getReader();
 
-  const inspectLine = (line: string) => {
+  const recordToolResult = (line: string) => {
+    try {
+      const parsed = JSON.parse(line.slice(2)) as {
+        result?: {
+          ok?: boolean;
+          error?: string;
+          conflicts?: string[];
+          details?: { conflicts?: string[] };
+          cart?: { totalAmount?: number; estimatedEtaMinutes?: number | null };
+          order?: {
+            order_id?: string;
+            orders?: Array<{ order_id?: string; totalAmount?: number; etaMinutes?: number }>;
+            totalAmount?: number;
+            etaMinutes?: number;
+          };
+          cancellation?: { order_id?: string; orderId?: string };
+          tracking?: { order_id?: string; totalAmount?: number; remainingEtaMinutes?: number };
+          preview?: { confirmation_id?: string; summary?: { totalAmount?: number; estimatedEtaMinutes?: number } };
+          plan?: { feasible?: boolean; payableTotalInr?: number; maxEtaMinutes?: number };
+        };
+      };
+      const r = parsed?.result;
+      if (!r) return;
+      if (!r.ok) {
+        if (r.error === "ALLERGEN_CONFLICT" || r.error === "ALLERGEN_VIOLATION") {
+          const list = r.details?.conflicts ?? r.conflicts ?? ["restricted allergen"];
+          for (const a of list) {
+            if (!evidence.blockedAllergens!.includes(a)) evidence.blockedAllergens!.push(a);
+          }
+        }
+        return;
+      }
+      if (typeof r.cart?.totalAmount === "number") {
+        evidence.verifiedTotalsInr.push(r.cart.totalAmount);
+      }
+      if (typeof r.cart?.estimatedEtaMinutes === "number") {
+        evidence.verifiedEtaMinutes!.push(r.cart.estimatedEtaMinutes);
+      }
+      if (r.order?.order_id) {
+        evidence.placedOrderIds.push(r.order.order_id);
+        if (typeof r.order.totalAmount === "number") {
+          evidence.verifiedTotalsInr.push(r.order.totalAmount);
+        }
+        if (typeof r.order.etaMinutes === "number") {
+          evidence.verifiedEtaMinutes!.push(r.order.etaMinutes);
+        }
+      }
+      if (Array.isArray(r.order?.orders)) {
+        for (const sub of r.order.orders) {
+          if (sub.order_id) evidence.placedOrderIds.push(sub.order_id);
+          if (typeof sub.totalAmount === "number") {
+            evidence.verifiedTotalsInr.push(sub.totalAmount);
+          }
+          if (typeof sub.etaMinutes === "number") {
+            evidence.verifiedEtaMinutes!.push(sub.etaMinutes);
+          }
+        }
+      }
+      const cancelledId = r.cancellation?.order_id ?? r.cancellation?.orderId;
+      if (cancelledId) {
+        evidence.cancelledOrderIds!.push(cancelledId);
+      }
+      if (r.tracking?.order_id) {
+        evidence.trackedOrderIds.push(r.tracking.order_id);
+        if (typeof r.tracking.totalAmount === "number") {
+          evidence.verifiedTotalsInr.push(r.tracking.totalAmount);
+        }
+        if (typeof r.tracking.remainingEtaMinutes === "number") {
+          evidence.verifiedEtaMinutes!.push(r.tracking.remainingEtaMinutes);
+        }
+      }
+      if (r.preview?.confirmation_id) {
+        evidence.previewConfirmed = true;
+        if (typeof r.preview.summary?.totalAmount === "number") {
+          evidence.verifiedTotalsInr.push(r.preview.summary.totalAmount);
+        }
+        if (typeof r.preview.summary?.estimatedEtaMinutes === "number") {
+          evidence.verifiedEtaMinutes!.push(r.preview.summary.estimatedEtaMinutes);
+        }
+      }
+      if (r.plan?.feasible && typeof r.plan.payableTotalInr === "number") {
+        evidence.verifiedTotalsInr.push(r.plan.payableTotalInr);
+        if (typeof r.plan.maxEtaMinutes === "number") {
+          evidence.verifiedEtaMinutes!.push(r.plan.maxEtaMinutes);
+        }
+      }
+    } catch {
+      // ignore malformed tool result line
+    }
+  };
+
+  const emitValidatedSegment = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    seg: string,
+  ) => {
+    if (!seg) return;
+    if (isPotentiallyConsequentialText(seg)) {
+      const check = validateGroundedClaims(seg, evidence);
+      if (!check.grounded) {
+        allViolations.push(...check.violations);
+        const scrubbed = scrubUnverifiedText(seg, check.violations, evidence);
+        controller.enqueue(encoder.encode(`0:${JSON.stringify(scrubbed)}\n`));
+        return;
+      }
+    }
+    controller.enqueue(encoder.encode(`0:${JSON.stringify(seg)}\n`));
+  };
+
+  const processLine = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    line: string,
+  ) => {
+    if (!line) return;
     if (line.startsWith("0:")) {
       try {
         const chunk = JSON.parse(line.slice(2));
-        if (typeof chunk === "string") assistantText += chunk;
+        if (typeof chunk === "string") {
+          fullOriginalText += chunk;
+          pendingSentence += chunk;
+          // Flush completed sentences immediately after pre-delivery grounding check
+          let match: RegExpExecArray | null;
+          const boundaryRe = /([.!?\n]+)(\s|$)/;
+          while ((match = boundaryRe.exec(pendingSentence)) !== null) {
+            const cutIdx = match.index + match[0].length;
+            const complete = pendingSentence.slice(0, cutIdx);
+            pendingSentence = pendingSentence.slice(cutIdx);
+            emitValidatedSegment(controller, complete);
+          }
+          return;
+        }
       } catch {
-        // ignore malformed chunk
+        // fall through to emit unchanged
       }
     } else if (line.startsWith("a:")) {
-      try {
-        const parsed = JSON.parse(line.slice(2)) as {
-          result?: {
-            ok?: boolean;
-            order?: { order_id?: string; orders?: Array<{ order_id?: string; totalAmount?: number }>; totalAmount?: number };
-            tracking?: { order_id?: string; totalAmount?: number };
-            preview?: { confirmation_id?: string; summary?: { totalAmount?: number } };
-          };
-        };
-        const r = parsed?.result;
-        if (!r || !r.ok) return;
-        if (r.order?.order_id) {
-          evidence.placedOrderIds.push(r.order.order_id);
-          if (typeof r.order.totalAmount === "number") {
-            evidence.verifiedTotalsInr.push(r.order.totalAmount);
-          }
-        }
-        if (Array.isArray(r.order?.orders)) {
-          for (const sub of r.order.orders) {
-            if (sub.order_id) evidence.placedOrderIds.push(sub.order_id);
-            if (typeof sub.totalAmount === "number") {
-              evidence.verifiedTotalsInr.push(sub.totalAmount);
-            }
-          }
-        }
-        if (r.tracking?.order_id) {
-          evidence.trackedOrderIds.push(r.tracking.order_id);
-          if (typeof r.tracking.totalAmount === "number") {
-            evidence.verifiedTotalsInr.push(r.tracking.totalAmount);
-          }
-        }
-        if (r.preview?.confirmation_id) {
-          evidence.previewConfirmed = true;
-          if (typeof r.preview.summary?.totalAmount === "number") {
-            evidence.verifiedTotalsInr.push(r.preview.summary.totalAmount);
-          }
-        }
-      } catch {
-        // ignore malformed tool result line
-      }
+      // Flush any non-consequential text before tool evidence arrives? No — keep ordered after tool line
+      recordToolResult(line);
     }
+    // Pass non-text protocol lines (9:, a:, e:, d:) straight through immediately
+    controller.enqueue(encoder.encode(`${line}\n`));
   };
 
   return new ReadableStream<Uint8Array>({
@@ -335,29 +541,36 @@ export function createGroundedResponseStream(
       try {
         const { done, value } = await reader.read();
         if (done) {
-          if (lineBuf.trim()) inspectLine(lineBuf);
-          const validation = validateGroundedClaims(assistantText, evidence);
-          if (!validation.grounded) {
-            const warning = `\n\n⚠️ *Verification notice: I could not verify an order placement matching that statement against the database. Please check **Your Orders** (/orders) before assuming an order was placed.*`;
-            controller.enqueue(encoder.encode(`0:${JSON.stringify(warning)}\n`));
+          if (lineBuf.trim()) processLine(controller, lineBuf);
+          if (pendingSentence) {
+            emitValidatedSegment(controller, pendingSentence);
+            pendingSentence = "";
           }
-          opts?.onFinish?.({
-            assistantText,
-            evidence,
-            validation,
-            interrupted: false,
-          });
+          const validation: GroundingValidationResult =
+            allViolations.length > 0
+              ? { grounded: false, violations: allViolations }
+              : validateGroundedClaims(fullOriginalText, evidence);
+          if (opts?.onFinish) {
+            await opts.onFinish({
+              assistantText: fullOriginalText,
+              evidence,
+              validation,
+              interrupted: false,
+            });
+          }
           controller.close();
           return;
         }
 
-        // 0ms pass-through
-        controller.enqueue(value);
         lineBuf += decoder.decode(value, { stream: true });
         const lines = lineBuf.split(/\r?\n/);
         lineBuf = lines.pop() ?? "";
-        for (const l of lines) inspectLine(l);
+        for (const l of lines) processLine(controller, l);
       } catch {
+        if (pendingSentence) {
+          emitValidatedSegment(controller, pendingSentence);
+          pendingSentence = "";
+        }
         const notice = `\n\n⚠️ *Response was interrupted before finishing. Please check your cart or **Your Orders** (/orders) before retrying any order action.*`;
         controller.enqueue(encoder.encode(`0:${JSON.stringify(notice)}\n`));
         controller.enqueue(
@@ -365,12 +578,18 @@ export function createGroundedResponseStream(
             `e:${JSON.stringify({ finishReason: "error", isContinued: false })}\n`,
           ),
         );
-        opts?.onFinish?.({
-          assistantText,
-          evidence,
-          validation: validateGroundedClaims(assistantText, evidence),
-          interrupted: true,
-        });
+        const validation: GroundingValidationResult =
+          allViolations.length > 0
+            ? { grounded: false, violations: allViolations }
+            : validateGroundedClaims(fullOriginalText, evidence);
+        if (opts?.onFinish) {
+          await opts.onFinish({
+            assistantText: fullOriginalText,
+            evidence,
+            validation,
+            interrupted: true,
+          });
+        }
         controller.close();
       }
     },

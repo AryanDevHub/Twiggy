@@ -987,22 +987,10 @@ export async function placeOrder(
         include: { restaurant: true },
       });
 
-      await createNotificationIdempotent(
-        {
-          userId: user.id,
-          type: "ORDER_PLACED",
-          title: `Order Placed at ${sanitizeDescription(group.restaurant.name)}`,
-          message: `Your order of ₹${group.totalAmount} has been placed. Estimated delivery in ${etaMinutes} min.`,
-          orderId: createdOrder.id,
-          eventKey: `order:${createdOrder.id}:PLACED`,
-        },
-        tx,
-      );
-
       created.push(createdOrder);
     }
 
-    // Clear the cart
+    // Clear the cart inside the same atomic transaction
     await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
     await tx.cart.update({
       where: { id: cart.id },
@@ -1010,7 +998,21 @@ export async function placeOrder(
     });
 
     return created;
-  }, { maxWait: 10000, timeout: 15000 });
+  }, { maxWait: 10000, timeout: 25000 });
+
+  // Send notifications AFTER commit so non-critical side effects never abort checkout
+  await Promise.all(
+    createdOrders.map((createdOrder) =>
+      createNotificationIdempotent({
+        userId: user.id,
+        type: "ORDER_PLACED",
+        title: `Order Placed at ${sanitizeDescription(createdOrder.restaurant.name)}`,
+        message: `Your order of ₹${createdOrder.totalAmount} has been placed. Estimated delivery in ${createdOrder.etaMinutes} min.`,
+        orderId: createdOrder.id,
+        eventKey: `order:${createdOrder.id}:PLACED`,
+      }).catch(() => {}),
+    ),
+  );
 
   const summaries = createdOrders.map((order) => ({
     order_id: order.id,

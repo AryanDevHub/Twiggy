@@ -73,36 +73,60 @@ export interface SessionStatePersistenceAdapter {
   save(state: AgentSessionState): Promise<void>;
 }
 
-const SESSION_STATE_EVENT_TYPE = "agent_session_state";
+export const SESSION_STATE_EVENT_TYPE = "agent_session_state";
+
+const MAX_RETAINED_SESSION_ROWS_PER_CONV = 1;
 
 /**
  * Authoritative PostgreSQL-backed adapter using existing indexed `UserEvent`
  * table (`@@index([userId, eventType])`, `@@index([userId, createdAt])`) —
  * zero schema migration required, survives Vercel cold starts & multi-instance
- * routing, and automatically cascades on user deletion.
+ * routing, enforces monotonic version checks so stale snapshots never overwrite
+ * newer state, prunes duplicates/expired rows, and isolates cleanly from Taste DNA.
  */
 export const prismaSessionStateAdapter: SessionStatePersistenceAdapter = {
   async load(userId: string, conversationId: string) {
     try {
-      const row = await prisma.userEvent.findFirst({
+      const rows = await prisma.userEvent.findMany({
         where: {
           userId,
           eventType: SESSION_STATE_EVENT_TYPE,
           label: conversationId,
         },
         orderBy: { createdAt: "desc" },
-        select: { metadata: true },
+        take: 5,
+        select: { id: true, metadata: true },
       });
-      if (!row?.metadata || typeof row.metadata !== "object") return null;
-      const meta = row.metadata as unknown as AgentSessionState;
-      // Enforce strict user & conversation ownership match
-      if (meta.userId !== userId || meta.conversationId !== conversationId) {
-        return null;
+      if (rows.length === 0) return null;
+
+      let best: AgentSessionState | null = null;
+      const expiredIds: string[] = [];
+      const now = Date.now();
+
+      for (const row of rows) {
+        if (!row?.metadata || typeof row.metadata !== "object") continue;
+        const meta = row.metadata as unknown as AgentSessionState;
+        // Enforce strict user & conversation ownership match
+        if (meta.userId !== userId || meta.conversationId !== conversationId) {
+          continue;
+        }
+        if (typeof meta.expiresAt === "number" && meta.expiresAt <= now) {
+          expiredIds.push(row.id);
+          continue;
+        }
+        if (!best || (meta.version ?? 0) > (best.version ?? 0)) {
+          best = meta;
+        }
       }
-      if (typeof meta.expiresAt === "number" && meta.expiresAt <= Date.now()) {
-        return null;
+
+      // Opportunistically clean up expired rows without blocking load
+      if (expiredIds.length > 0) {
+        void prisma.userEvent
+          .deleteMany({ where: { id: { in: expiredIds }, userId, eventType: SESSION_STATE_EVENT_TYPE } })
+          .catch(() => {});
       }
-      return meta;
+
+      return best;
     } catch {
       return null;
     }
@@ -117,35 +141,106 @@ export const prismaSessionStateAdapter: SessionStatePersistenceAdapter = {
         selectedDishIds: state.selectedDishIds.slice(0, 10),
         activeOrderIds: state.activeOrderIds.slice(0, 10),
       };
-      const existing = await prisma.userEvent.findFirst({
-        where: {
-          userId: state.userId,
-          eventType: SESSION_STATE_EVENT_TYPE,
-          label: state.conversationId,
-        },
-        orderBy: { createdAt: "desc" },
-        select: { id: true },
-      });
-      if (existing) {
-        await prisma.userEvent.update({
-          where: { id: existing.id },
-          data: { metadata: safeSnapshot as unknown as Prisma.InputJsonValue },
-        });
-      } else {
-        await prisma.userEvent.create({
-          data: {
+
+      await prisma.$transaction(async (tx) => {
+        const rows = await tx.userEvent.findMany({
+          where: {
             userId: state.userId,
             eventType: SESSION_STATE_EVENT_TYPE,
             label: state.conversationId,
-            metadata: safeSnapshot as unknown as Prisma.InputJsonValue,
           },
+          orderBy: { createdAt: "desc" },
+          take: 10,
+          select: { id: true, metadata: true },
         });
-      }
+
+        let canonicalId: string | null = null;
+        let maxVersion = 0;
+        const staleDuplicateIds: string[] = [];
+
+        for (const r of rows) {
+          const meta = r.metadata as unknown as Partial<AgentSessionState> | null;
+          const v = typeof meta?.version === "number" ? meta.version : 0;
+          if (!canonicalId) {
+            canonicalId = r.id;
+            maxVersion = v;
+          } else {
+            if (v > maxVersion) {
+              staleDuplicateIds.push(canonicalId);
+              canonicalId = r.id;
+              maxVersion = v;
+            } else {
+              staleDuplicateIds.push(r.id);
+            }
+          }
+        }
+
+        // Atomic monotonic version guard: stale snapshots can never overwrite newer ones
+        if (canonicalId && (safeSnapshot.version ?? 0) <= maxVersion) {
+          return;
+        }
+
+        if (canonicalId) {
+          await tx.userEvent.update({
+            where: { id: canonicalId },
+            data: {
+              metadata: safeSnapshot as unknown as Prisma.InputJsonValue,
+              createdAt: new Date(),
+            },
+          });
+        } else {
+          await tx.userEvent.create({
+            data: {
+              userId: state.userId,
+              eventType: SESSION_STATE_EVENT_TYPE,
+              label: state.conversationId,
+              metadata: safeSnapshot as unknown as Prisma.InputJsonValue,
+            },
+          });
+        }
+
+        // Keep strictly MAX_RETAINED_SESSION_ROWS_PER_CONV row(s) per conversation
+        if (staleDuplicateIds.length > 0 && MAX_RETAINED_SESSION_ROWS_PER_CONV === 1) {
+          await tx.userEvent.deleteMany({
+            where: {
+              id: { in: staleDuplicateIds },
+              userId: state.userId,
+              eventType: SESSION_STATE_EVENT_TYPE,
+            },
+          });
+        }
+      });
     } catch {
       // Non-blocking fallback: DB commerce tables remain authoritative
     }
   },
 };
+
+/**
+ * Cleans up expired `agent_session_state` rows for retention hygiene.
+ */
+export async function cleanupExpiredAgentSessionStates(userId?: string): Promise<number> {
+  const rows = await prisma.userEvent.findMany({
+    where: {
+      eventType: SESSION_STATE_EVENT_TYPE,
+      ...(userId ? { userId } : {}),
+    },
+    select: { id: true, metadata: true },
+    take: 500,
+  });
+  const now = Date.now();
+  const expiredIds = rows
+    .filter((r) => {
+      const meta = r.metadata as unknown as Partial<AgentSessionState> | null;
+      return typeof meta?.expiresAt === "number" && meta.expiresAt <= now;
+    })
+    .map((r) => r.id);
+  if (expiredIds.length === 0) return 0;
+  const deleted = await prisma.userEvent.deleteMany({
+    where: { id: { in: expiredIds }, eventType: SESSION_STATE_EVENT_TYPE },
+  });
+  return deleted.count;
+}
 
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const MAX_SESSIONS = 500;

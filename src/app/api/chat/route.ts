@@ -375,7 +375,7 @@ export async function POST(req: NextRequest) {
           `${SESSION_COOKIE_NAME}=${newSessionToken}; Path=/; HttpOnly; SameSite=Lax`,
         );
       }
-      void persistDistributedSessionState(agentState).catch(() => {});
+      await persistDistributedSessionState(agentState).catch(() => {});
       return new Response(`${parts.join("\n")}\n`, {
         status: 200,
         headers: fastHeaders,
@@ -608,6 +608,10 @@ export async function POST(req: NextRequest) {
         parameters: z.object({}),
         execute: async () => {
           const startedAt = Date.now();
+          const guard = toolBudget.checkAndCount("view_cart", {});
+          if (!guard.allowed) {
+            return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
           try {
             const cart = await viewCart(activeUser);
             return { ok: true, latencyMs: Date.now() - startedAt, cart };
@@ -765,6 +769,7 @@ export async function POST(req: NextRequest) {
             return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
           }
           try {
+            const dbStart = Date.now();
             const dbDishes = await prisma.dish.findMany({
               where: {
                 isAvailable: true,
@@ -780,6 +785,7 @@ export async function POST(req: NextRequest) {
               orderBy: [{ rating: "desc" }, { price: "asc" }],
               take: 120,
             });
+            const candidateRetrievalMs = Date.now() - dbStart;
             const catalog = dbDishes.map((d) => ({
               id: d.id,
               restaurantId: d.restaurantId,
@@ -848,6 +854,8 @@ export async function POST(req: NextRequest) {
             return {
               ok: true,
               latencyMs: Date.now() - startedAt,
+              candidateRetrievalMs,
+              optimizerMs: plan.optimizerMs,
               plan,
             };
           } catch (err) {
@@ -2044,9 +2052,9 @@ export async function POST(req: NextRequest) {
             initialEvidence: {
               trackedOrderIds: agentState.activeOrderIds,
             },
-            onFinish: () => {
+            onFinish: async () => {
               if (!partnerCtx) {
-                void persistDistributedSessionState(agentState).catch(() => {});
+                await persistDistributedSessionState(agentState).catch(() => {});
               }
             },
           })

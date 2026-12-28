@@ -1,9 +1,11 @@
 import { validateDishForUser } from "@/lib/policy";
 import { estimateDishNutrition } from "@/lib/intelligence";
 import {
+  computeGstPaise,
   computeUnifiedTotals,
-  DELIVERY_FEE_PER_KITCHEN_INR,
+  DELIVERY_FEE_PER_KITCHEN_PAISE,
   inrToPaise,
+  paiseToInrRounded,
 } from "@/lib/pricing";
 import type { Diet, VegType } from "@prisma/client";
 import type { StructuredIntent } from "./intent";
@@ -43,7 +45,14 @@ export interface PlannedSelection {
   proteinOriented: boolean;
 }
 
+export type OptimizerStatus =
+  | "PROVEN_OPTIMAL"
+  | "FEASIBLE"
+  | "INFEASIBLE"
+  | "SEARCH_LIMIT_REACHED";
+
 export interface MealPlanResult {
+  status: OptimizerStatus;
   feasible: boolean;
   selections: PlannedSelection[];
   uniqueRestaurants: Array<{ id: string; name: string }>;
@@ -60,6 +69,9 @@ export interface MealPlanResult {
   explanation: string;
   relaxableSoftPreferences: string[];
   disclaimer: string;
+  nodesVisited: number;
+  optimizerMs: number;
+  isEstimatedQuote: true;
 }
 
 /**
@@ -133,13 +145,15 @@ export function planOptimalMealCombo(input: {
   discountInr?: number;
   maxCandidatesPerPerson?: number;
 }): MealPlanResult {
+  const optStart = Date.now();
   const disclaimer =
-    "Nutrition values are illustrative heuristic estimates only. Final payable includes 5% GST + ₹30 delivery per unique restaurant.";
+    "Estimated quote includes items + 5% GST + ₹30 delivery per unique restaurant (excludes optional platform/cutlery fees and wallet credits). Final payable is always revalidated at preview/checkout. Nutrition values are illustrative heuristic estimates only.";
   const maxPerPerson = Math.min(12, Math.max(4, input.maxCandidatesPerPerson ?? 8));
   const discountInr = input.discountInr ?? 0;
 
   if (input.participants.length === 0 || input.catalog.length === 0) {
     return {
+      status: "INFEASIBLE",
       feasible: false,
       selections: [],
       uniqueRestaurants: [],
@@ -154,12 +168,16 @@ export function planOptimalMealCombo(input: {
       explanation: "No open available dishes match the request right now.",
       relaxableSoftPreferences: ["Try expanding search criteria or city."],
       disclaimer,
+      nodesVisited: 0,
+      optimizerMs: Date.now() - optStart,
+      isEstimatedQuote: true,
     };
   }
 
   // Track which hard constraints eliminate candidates so infeasible explanations are exact
   const blockers = new Set<"BUDGET" | "ALLERGEN" | "DIET" | "ETA" | "AVAILABILITY">();
   const candidatesByPerson: PlannableDish[][] = [];
+  let candidatesTruncated = false;
 
   for (const p of input.participants) {
     const openAvail = input.catalog.filter((d) => d.isOpen && d.isAvailable);
@@ -196,6 +214,10 @@ export function planOptimalMealCombo(input: {
       continue;
     }
 
+    if (etaSafe.length > maxPerPerson) {
+      candidatesTruncated = true;
+    }
+
     // Score & keep top balanced candidates (include cheapest options to improve budget feasibility)
     const byScore = [...etaSafe].sort(
       (a, b) => scoreDishForGoal(b, input.nutritionGoal) - scoreDishForGoal(a, input.nutritionGoal),
@@ -219,6 +241,7 @@ export function planOptimalMealCombo(input: {
     if (blockers.has("DIET")) relaxable.push("Confirm if a different dietary option is intended");
     // HARD SAFETY: NEVER recommend relaxing an allergen restriction!
     return {
+      status: "INFEASIBLE",
       feasible: false,
       selections: [],
       uniqueRestaurants: [],
@@ -233,6 +256,9 @@ export function planOptimalMealCombo(input: {
       explanation: `Could not build a safe combo because of: ${blockingList.join(", ")}. Allergen protections are strictly enforced and will not be relaxed.`,
       relaxableSoftPreferences: relaxable,
       disclaimer,
+      nodesVisited: 0,
+      optimizerMs: Date.now() - optStart,
+      isEstimatedQuote: true,
     };
   }
 
@@ -242,13 +268,16 @@ export function planOptimalMealCombo(input: {
   let visited = 0;
   const MAX_NODES = 1200;
   const DEADLINE_MS = 120;
-  const optStart = Date.now();
   let timedOut = false;
+  let nodeLimitHit = false;
 
   const chosen: PlannableDish[] = [];
 
-  const dfs = (idx: number, runningSubtotal: number) => {
-    if (visited >= MAX_NODES) return;
+  const dfs = (idx: number, runningSubtotalPaise: number) => {
+    if (visited >= MAX_NODES) {
+      nodeLimitHit = true;
+      return;
+    }
     if ((visited & 63) === 0 && Date.now() - optStart > DEADLINE_MS) {
       timedOut = true;
       return;
@@ -278,31 +307,59 @@ export function planOptimalMealCombo(input: {
       return;
     }
 
-    // Optimistic lower-bound prune: even with 1 restaurant delivery + 5% tax
-    const minRemainingPrice = candidatesByPerson
+    // Exact integer-paise lower-bound prune (1 kitchen minimum delivery + exact 5% GST)
+    const minRemainingPaise = candidatesByPerson
       .slice(idx)
-      .reduce((s, list) => s + Math.min(...list.map((d) => d.price)), 0);
-    const minPossiblePayable =
-      (runningSubtotal + minRemainingPrice) * (1 + TAX_RATE) +
-      DELIVERY_FEE_PER_RESTAURANT -
-      discountInr;
-    if (minPossiblePayable > input.budgetInr) return;
+      .reduce((s, list) => s + Math.min(...list.map((d) => inrToPaise(d.price))), 0);
+    const minSubPaise = runningSubtotalPaise + minRemainingPaise;
+    const minDiscountPaise = Math.min(inrToPaise(discountInr), minSubPaise);
+    const minPossiblePayableInr =
+      paiseToInrRounded(minSubPaise) +
+      paiseToInrRounded(computeGstPaise(minSubPaise)) +
+      paiseToInrRounded(DELIVERY_FEE_PER_KITCHEN_PAISE) -
+      paiseToInrRounded(minDiscountPaise);
+    if (minPossiblePayableInr > input.budgetInr) return;
 
     for (const dish of candidatesByPerson[idx]!) {
       chosen.push(dish);
-      dfs(idx + 1, runningSubtotal + dish.price);
+      dfs(idx + 1, runningSubtotalPaise + inrToPaise(dish.price));
       chosen.pop();
     }
   };
 
   dfs(0, 0);
 
+  const searchTruncated = timedOut || nodeLimitHit;
+
   if (!bestCombo) {
     const cheapestEach = candidatesByPerson.map((list) =>
       [...list].sort((a, b) => a.price - b.price)[0]!,
     );
     const minTotals = computeExactPayable(cheapestEach, discountInr);
+    if (searchTruncated) {
+      return {
+        status: "SEARCH_LIMIT_REACHED",
+        feasible: false,
+        selections: [],
+        uniqueRestaurants: [],
+        subtotalInr: minTotals.subtotalInr,
+        taxInr: minTotals.taxInr,
+        deliveryFeeInr: minTotals.deliveryFeeInr,
+        discountInr: minTotals.discountInr,
+        payableTotalInr: minTotals.payableTotalInr,
+        maxEtaMinutes: Math.max(...cheapestEach.map((d) => d.etaMinutes)),
+        budgetInr: input.budgetInr,
+        blockingConstraints: [],
+        explanation: `Search reached its execution limit (${visited} nodes, ${Date.now() - optStart}ms) before proving feasibility for ₹${input.budgetInr}. Try narrowing cuisine or increasing the budget.`,
+        relaxableSoftPreferences: ["Narrow search by cuisine", "Reduce participant count per query"],
+        disclaimer,
+        nodesVisited: visited,
+        optimizerMs: Date.now() - optStart,
+        isEstimatedQuote: true,
+      };
+    }
     return {
+      status: candidatesTruncated ? "SEARCH_LIMIT_REACHED" : "INFEASIBLE",
       feasible: false,
       selections: [],
       uniqueRestaurants: [],
@@ -314,13 +371,16 @@ export function planOptimalMealCombo(input: {
       maxEtaMinutes: Math.max(...cheapestEach.map((d) => d.etaMinutes)),
       budgetInr: input.budgetInr,
       blockingConstraints: ["BUDGET"],
-      explanation: `No safe combo fits within your strict payable budget of ₹${input.budgetInr}. The lowest safe combination totals ₹${minTotals.payableTotalInr} (items ₹${minTotals.subtotalInr} + GST ₹${minTotals.taxInr} + delivery ₹${minTotals.deliveryFeeInr}).`,
+      explanation: `No safe combo fits within your strict payable budget of ₹${input.budgetInr}. The lowest safe combination totals ₹${minTotals.payableTotalInr} (items ₹${minTotals.subtotalInr} + GST ₹${minTotals.taxInr} + delivery ₹${minTotals.deliveryFeeInr}).${candidatesTruncated ? " (Evaluated top bounded candidate pool.)" : ""}`,
       relaxableSoftPreferences: [
         `Increase budget to at least ₹${minTotals.payableTotalInr}`,
         "Pick all items from the same restaurant to save ₹30 per extra kitchen",
         ...(input.maxEtaMinutes ? ["Relax the delivery time deadline"] : []),
       ],
       disclaimer,
+      nodesVisited: visited,
+      optimizerMs: Date.now() - optStart,
+      isEstimatedQuote: true,
     };
   }
 
@@ -339,7 +399,11 @@ export function planOptimalMealCombo(input: {
     };
   });
 
+  const status: OptimizerStatus =
+    !searchTruncated && !candidatesTruncated ? "PROVEN_OPTIMAL" : "FEASIBLE";
+
   return {
+    status,
     feasible: true,
     selections,
     uniqueRestaurants: Array.from(uniqueMap.entries()).map(([id, name]) => ({
@@ -354,9 +418,12 @@ export function planOptimalMealCombo(input: {
     maxEtaMinutes: Math.max(...finalDishes.map((d) => d.etaMinutes)),
     budgetInr: input.budgetInr,
     blockingConstraints: [],
-    explanation: `Optimized ${selections.length}-item combo across ${totals.uniqueRestaurantCount} ${totals.uniqueRestaurantCount === 1 ? "kitchen" : "kitchens"} for ₹${totals.payableTotalInr} payable (items ₹${totals.subtotalInr} + GST ₹${totals.taxInr} + delivery ₹${totals.deliveryFeeInr}${totals.discountInr > 0 ? ` - discount ₹${totals.discountInr}` : ""}).${timedOut || visited >= MAX_NODES ? " (Bounded heuristic search — best feasible candidate found within budget.)" : ""}`,
+    explanation: `Optimized ${selections.length}-item combo across ${totals.uniqueRestaurantCount} ${totals.uniqueRestaurantCount === 1 ? "kitchen" : "kitchens"} for est. ₹${totals.payableTotalInr} payable (items ₹${totals.subtotalInr} + GST ₹${totals.taxInr} + delivery ₹${totals.deliveryFeeInr}${totals.discountInr > 0 ? ` - discount ₹${totals.discountInr}` : ""}). [${status}]`,
     relaxableSoftPreferences: [],
     disclaimer,
+    nodesVisited: visited,
+    optimizerMs: Date.now() - optStart,
+    isEstimatedQuote: true,
   };
 }
 
