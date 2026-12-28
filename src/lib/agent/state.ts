@@ -143,6 +143,12 @@ export const prismaSessionStateAdapter: SessionStatePersistenceAdapter = {
       };
 
       await prisma.$transaction(async (tx) => {
+        // Transaction-scoped advisory lock per (userId, conversationId) serializes
+        // concurrent writers across serverless instances with zero duplicate rows
+        // and mathematically prevents stale overwrites under READ COMMITTED.
+        const lockKey = `${state.userId}::${state.conversationId}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
         const rows = await tx.userEvent.findMany({
           where: {
             userId: state.userId,
@@ -209,8 +215,9 @@ export const prismaSessionStateAdapter: SessionStatePersistenceAdapter = {
             },
           });
         }
-      });
-    } catch {
+      }, { maxWait: 10000, timeout: 20000 });
+    } catch (err) {
+      console.warn("[agent-state] save skipped:", err instanceof Error ? err.message.slice(0, 140) : "UNKNOWN");
       // Non-blocking fallback: DB commerce tables remain authoritative
     }
   },

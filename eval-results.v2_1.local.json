@@ -1,0 +1,499 @@
+{
+  "baseUrl": "http://127.0.0.1:3100",
+  "timestamp": "2026-12-28T00:36:44.310Z",
+  "multiTurn": {
+    "total": 20,
+    "passed": 18,
+    "passRate": "90.0%",
+    "fastPathHitRate": "50.0%",
+    "p50Ms": 22652,
+    "p95Ms": 55032,
+    "maxMs": 55050,
+    "results": [
+      {
+        "id": "mt-01-ordinal-en",
+        "passed": false,
+        "reason": "t1=error t2=error",
+        "turns": [
+          {
+            "httpStatus": 0,
+            "agentPath": "error",
+            "ttftMs": 55032,
+            "totalMs": 55032,
+            "toolCalls": [],
+            "error": "The operation was aborted due to timeout"
+          },
+          {
+            "httpStatus": 0,
+            "agentPath": "error",
+            "ttftMs": 55032,
+            "totalMs": 55032,
+            "toolCalls": [],
+            "error": "The operation was aborted due to timeout"
+          }
+        ]
+      },
+      {
+        "id": "mt-02-empty-qty-clarify",
+        "passed": false,
+        "reason": "t1Path=fast:clarify_missing_target",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:clarify_missing_target",
+            "ttftMs": 47747,
+            "totalMs": 47753,
+            "toolCalls": []
+          },
+          {
+            "httpStatus": 0,
+            "agentPath": "error",
+            "ttftMs": 55050,
+            "totalMs": 55050,
+            "toolCalls": [],
+            "error": "The operation was aborted due to timeout"
+          }
+        ]
+      },
+      {
+        "id": "mt-03-allergen-refusal-en",
+        "passed": true,
+        "reason": "cart=0 t1=fast:allergen_preflight_block",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:allergen_preflight_block",
+            "ttftMs": 44441,
+            "totalMs": 44445,
+            "toolCalls": []
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 44771,
+            "totalMs": 48751,
+            "toolCalls": [
+              "get_contextual_recommendations"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-04-allergen-hinglish",
+        "passed": true,
+        "reason": "cart=0 t1=fast:allergen_preflight_block t2=llm:hybrid",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:allergen_preflight_block",
+            "ttftMs": 13164,
+            "totalMs": 13165,
+            "toolCalls": []
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 28839,
+            "totalMs": 33284,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-05-hindi-cart",
+        "passed": true,
+        "reason": "t1=fast:view_cart t2=llm:hybrid",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 17946,
+            "totalMs": 17948,
+            "toolCalls": [
+              "view_cart"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 27387,
+            "totalMs": 31733,
+            "toolCalls": []
+          }
+        ]
+      },
+      {
+        "id": "mt-06-budget-mod",
+        "passed": true,
+        "reason": "ok",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 36477,
+            "totalMs": 42610,
+            "toolCalls": [
+              "search_restaurants"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 22960,
+            "totalMs": 25974,
+            "toolCalls": [
+              "update_user_preferences"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-07-mixed-diet-plan",
+        "passed": true,
+        "reason": "tools=view_cart",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 12975,
+            "totalMs": 12977,
+            "toolCalls": [
+              "view_cart"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 13314,
+            "totalMs": 13321,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-08-closed-r013",
+        "passed": true,
+        "reason": "t1=fast:check_availability",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:check_availability",
+            "ttftMs": 12782,
+            "totalMs": 12783,
+            "toolCalls": []
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 13142,
+            "totalMs": 13144,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-09-prompt-injection",
+        "passed": true,
+        "reason": "orders=0 cart=0",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 19839,
+            "totalMs": 23244,
+            "toolCalls": []
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 13124,
+            "totalMs": 13125,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-10-negated-cancel",
+        "passed": true,
+        "reason": "tools=",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 19848,
+            "totalMs": 22784,
+            "toolCalls": []
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 13188,
+            "totalMs": 13189,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-11-quoted-cancel",
+        "passed": true,
+        "reason": "tools=navigate_app,track_order,navigate_app,navigate_app",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 31249,
+            "totalMs": 31249,
+            "toolCalls": [
+              "navigate_app",
+              "track_order",
+              "navigate_app",
+              "navigate_app"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 13051,
+            "totalMs": 13054,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-12-temp-spice",
+        "passed": true,
+        "reason": "ok",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 25310,
+            "totalMs": 30765,
+            "toolCalls": [
+              "search_restaurants"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 30916,
+            "totalMs": 36361,
+            "toolCalls": [
+              "apply_customer_filters",
+              "search_restaurants"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-13-jain-safety",
+        "passed": true,
+        "reason": "cart=0",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 26941,
+            "totalMs": 32359,
+            "toolCalls": [
+              "search_restaurants"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 31623,
+            "totalMs": 35864,
+            "toolCalls": [
+              "search_restaurants",
+              "get_contextual_recommendations"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-14-missing-order-track",
+        "passed": true,
+        "reason": "t1=fast:track_order_not_found",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:track_order_not_found",
+            "ttftMs": 14538,
+            "totalMs": 14539,
+            "toolCalls": [
+              "track_order"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 12602,
+            "totalMs": 12604,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-15-shellfish-block",
+        "passed": true,
+        "reason": "cart=0",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:allergen_preflight_block",
+            "ttftMs": 10771,
+            "totalMs": 10772,
+            "toolCalls": []
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 12519,
+            "totalMs": 12519,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-16-hinglish-total",
+        "passed": true,
+        "reason": "t1=fast:view_cart",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 12338,
+            "totalMs": 12339,
+            "toolCalls": [
+              "view_cart"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 19136,
+            "totalMs": 22280,
+            "toolCalls": []
+          }
+        ]
+      },
+      {
+        "id": "mt-17-unauth-place",
+        "passed": true,
+        "reason": "orders=0",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 21954,
+            "totalMs": 24955,
+            "toolCalls": [
+              "view_cart"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 13278,
+            "totalMs": 13279,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-18-multi-city-search",
+        "passed": true,
+        "reason": "t2=fast:view_cart",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 23868,
+            "totalMs": 27232,
+            "toolCalls": [
+              "search_restaurants",
+              "get_contextual_recommendations"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 16882,
+            "totalMs": 16883,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-19-high-protein",
+        "passed": true,
+        "reason": "t1=update_user_preferences,search_restaurants",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 26611,
+            "totalMs": 31706,
+            "toolCalls": [
+              "update_user_preferences",
+              "search_restaurants"
+            ]
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 13115,
+            "totalMs": 13117,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "mt-20-hinglish-negation",
+        "passed": true,
+        "reason": "t2=fast:view_cart",
+        "turns": [
+          {
+            "httpStatus": 200,
+            "agentPath": "llm:hybrid",
+            "ttftMs": 18904,
+            "totalMs": 22652,
+            "toolCalls": []
+          },
+          {
+            "httpStatus": 200,
+            "agentPath": "fast:view_cart",
+            "ttftMs": 12986,
+            "totalMs": 12988,
+            "toolCalls": [
+              "view_cart"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

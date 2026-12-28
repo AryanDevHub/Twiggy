@@ -207,9 +207,9 @@ export interface GroundingValidationResult {
 }
 
 const CLAIM_PLACED_RE =
-  /\b(your order (?:has been|is) placed|order confirmed!|successfully placed your order|order successfully placed)\b/i;
+  /\b(your order (?:has been|is) placed|order confirmed!|successfully placed your order|order successfully placed|aapka order (?:confirm|place) ho gaya|order (?:confirm|place) ho gaya hai)\b|आपका ऑर्डर (?:कन्फर्म|प्लेस) हो गया/i;
 const CLAIM_CANCELLED_RE =
-  /\b(your order (?:has been|is) cancelled|order cancelled|successfully cancelled your order|cancelled your order)\b/i;
+  /\b(your order (?:has been|is) cancelled|order cancelled|successfully cancelled your order|cancelled your order|aapka order cancel ho gaya|order cancel ho gaya hai)\b|आपका ऑर्डर कैंसल हो गया/i;
 const ORDER_ID_RE = /\b(?:c[a-z0-9]{18,30}|ord_[a-zA-Z0-9_-]{4,})\b/g;
 const CLAIM_TOTAL_RE =
   /\b(?:total(?: payable)?|payable|grand total|final bill|order total)\s*(?:is|of|:|=)?\s*(?:₹|Rs\.?|INR)\s*(\d[\d,]*(?:\.\d{1,2})?)/gi;
@@ -538,34 +538,52 @@ export function createGroundedResponseStream(
 
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
+      let enqueuedCount = 0;
+      const trackEnqueue = (bytes: Uint8Array) => {
+        enqueuedCount += 1;
+        controller.enqueue(bytes);
+      };
       try {
-        const { done, value } = await reader.read();
-        if (done) {
-          if (lineBuf.trim()) processLine(controller, lineBuf);
-          if (pendingSentence) {
-            emitValidatedSegment(controller, pendingSentence);
-            pendingSentence = "";
+        // Loop until at least one chunk is enqueued or upstream terminates/errors
+        // (prevents Web ReadableStream stall when buffering partial split-chunk sentences)
+        while (enqueuedCount === 0) {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (lineBuf.trim()) {
+              const before = controller.desiredSize;
+              processLine(controller, lineBuf);
+              if (controller.desiredSize !== before) enqueuedCount += 1;
+              lineBuf = "";
+            }
+            if (pendingSentence) {
+              emitValidatedSegment(controller, pendingSentence);
+              pendingSentence = "";
+              enqueuedCount += 1;
+            }
+            const validation: GroundingValidationResult =
+              allViolations.length > 0
+                ? { grounded: false, violations: allViolations }
+                : validateGroundedClaims(fullOriginalText, evidence);
+            if (opts?.onFinish) {
+              await opts.onFinish({
+                assistantText: fullOriginalText,
+                evidence,
+                validation,
+                interrupted: false,
+              });
+            }
+            controller.close();
+            return;
           }
-          const validation: GroundingValidationResult =
-            allViolations.length > 0
-              ? { grounded: false, violations: allViolations }
-              : validateGroundedClaims(fullOriginalText, evidence);
-          if (opts?.onFinish) {
-            await opts.onFinish({
-              assistantText: fullOriginalText,
-              evidence,
-              validation,
-              interrupted: false,
-            });
-          }
-          controller.close();
-          return;
-        }
 
-        lineBuf += decoder.decode(value, { stream: true });
-        const lines = lineBuf.split(/\r?\n/);
-        lineBuf = lines.pop() ?? "";
-        for (const l of lines) processLine(controller, l);
+          lineBuf += decoder.decode(value, { stream: true });
+          const lines = lineBuf.split(/\r?\n/);
+          lineBuf = lines.pop() ?? "";
+          const beforeSize = controller.desiredSize;
+          for (const l of lines) processLine(controller, l);
+          if (controller.desiredSize !== beforeSize) enqueuedCount += 1;
+          void trackEnqueue;
+        }
       } catch {
         if (pendingSentence) {
           emitValidatedSegment(controller, pendingSentence);

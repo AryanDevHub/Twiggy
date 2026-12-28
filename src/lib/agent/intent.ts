@@ -390,7 +390,10 @@ export function extractStructuredIntent(
   } else if (/\b(view|show|open|check|what(?:'s| is) in)\s+(?:my\s+)?cart\b|\bcart dikhao\b|कार्ट दिखाओ/i.test(unquotedText)) {
     intentType = "VIEW_CART";
     confidence = 0.95;
-  } else if (/\b(total|bill|how much|kitna hua|total batao|calculate total)\b|टोटल बताओ|कुल राशि/i.test(unquotedText)) {
+  } else if (
+    /\b(total|bill|how much|kitna hua|total batao|calculate total)\b|टोटल बताओ|कुल राशि/i.test(unquotedText) &&
+    !/\b(plan|combo|under\s*(?:₹|rs\.?)?\s*\d+|for\s+\d+|dinner|lunch|breakfast|including\s+tax)\b/i.test(unquotedText)
+  ) {
     intentType = "CALCULATE_TOTAL";
     confidence = 0.9;
   } else if (/\b(track|status|where is|eta|kahan pahucha)\b.*\b(order|delivery|rider)\b|ऑर्डर कहाँ/i.test(unquotedText) || Boolean(orderIdReference && !/cancel/i.test(unquotedText))) {

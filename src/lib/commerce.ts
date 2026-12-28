@@ -97,14 +97,6 @@ export async function searchRestaurants(
     isDemoTemplate: false,
     isSuspended: false,
     NOT: { name: { startsWith: "Staging " } },
-    ...(isEvalSession
-      ? {
-          AND: [
-            { id: { startsWith: "R" } },
-            { NOT: { id: { contains: "_" } } },
-          ],
-        }
-      : {}),
   };
 
   if (openOnly) {
@@ -161,6 +153,9 @@ export async function searchRestaurants(
   const results = [];
 
   for (const r of restaurants) {
+    // Filter eval sessions to official seeded catalog IDs (R001..R120) in JS
+    // because PostgreSQL LIKE treats '_' as a single-character wildcard.
+    if (isEvalSession && !/^R\d+$/.test(r.id)) continue;
     const compatibleDishes = r.dishes.filter((d) => {
       if (!permittedVegTypes.includes(d.vegType)) return false;
       if (user.diet === "jain" && !d.jainFriendly) return false;
@@ -1203,28 +1198,22 @@ export async function cancelOrder(
     );
   }
 
-  const updated = await prisma.$transaction(async (tx) => {
-    const cancelled = await tx.order.update({
-      where: { id: order.id },
-      data: { status: "CANCELLED", cancelledAt: dbNow },
-    });
-
-    await createNotificationIdempotent(
-      {
-        userId: user.id,
-        type: "ORDER_CANCELLED",
-        title: "Order Cancelled",
-        message: input.reason
-          ? `Order ${order.id} was cancelled: ${sanitizeDescription(input.reason)}`
-          : `Order ${order.id} was cancelled.`,
-        orderId: order.id,
-        eventKey: `order:${order.id}:CANCELLED`,
-      },
-      tx,
-    );
-
-    return cancelled;
+  const updated = await prisma.order.update({
+    where: { id: order.id },
+    data: { status: "CANCELLED", cancelledAt: dbNow },
   });
+
+  // Send cancellation notification after commit so non-critical side effects never abort cancellation
+  await createNotificationIdempotent({
+    userId: user.id,
+    type: "ORDER_CANCELLED",
+    title: "Order Cancelled",
+    message: input.reason
+      ? `Order ${order.id} was cancelled: ${sanitizeDescription(input.reason)}`
+      : `Order ${order.id} was cancelled.`,
+    orderId: order.id,
+    eventKey: `order:${order.id}:CANCELLED`,
+  }).catch(() => {});
 
   return {
     order_id: updated.id,
