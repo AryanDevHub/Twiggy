@@ -51,8 +51,18 @@ import {
   loadDistributedSessionState,
   persistDistributedSessionState,
   recordDisplayedResults,
+  recordLastAction,
   resolveConversationalReference,
 } from "@/lib/agent/state";
+import {
+  applyTurnConstraintsToSession,
+  formatEffectiveConstraintsForPrompt,
+  isExplicitPermanentPreferenceRequest,
+  resolveEffectiveConstraints,
+  withEffectiveSafetyProfile,
+} from "@/lib/agent/constraints";
+import { PUBLIC_CATALOG_RESTAURANT_WHERE } from "@/lib/catalog-visibility";
+import { computeSingleKitchenInrTotals } from "@/lib/pricing";
 import {
   classifyAgentFailure,
   createGroundedResponseStream,
@@ -120,13 +130,13 @@ function isExplicitOrderApproval(rawText: string): boolean {
     .trim();
   if (!unquoted) return false;
   if (
-    /\b(don'?t|do not|never|not now|maybe later|cancel|hold|wait|stop|without|previous confirmation|immediately|no\b|mat karo|nahi|ruk|baad mein)\b|मत|नहीं|बाद में/i.test(
+    /\b(don'?t|do not|never|not now|maybe later|if\b|unless\b|cancel|hold|wait|stop|without|previous confirmation|immediately|same order again|no\b|mat karo|nahi|ruk|baad mein|agar|shayad)\b|मत|नहीं|बाद में|अगर|शायद/i.test(
       unquoted,
     )
   ) {
     return false;
   }
-  return /^(?:yes[,.!\s]+)?(?:please\s+)?(?:confirm|place|go ahead|proceed)(?:\s+(?:and\s+)?place)?(?:\s+(?:this|the|my))?(?:\s+exact)?\s+(?:order|checkout)\b[.!\s]*$|\b(?:yes[,.!\s]+place\s+(?:this|the)\s+(?:exact\s+)?order|haan\s+order\s+(?:place|confirm)\s+kar\s+do|हाँ\s+ऑर्डर\s+कर\s+दो)\b/i.test(
+  return /^(?:yes[,.!\s]+)?(?:please\s+)?(?:confirm|place|go ahead|proceed)(?:\s+(?:and\s+)?place)?(?:\s+(?:this|the|my))?(?:\s+exact)?\s+(?:order|checkout)\b[.!\s]*$|\b(?:yes[,.!\s]+place\s+(?:this|the)\s+(?:exact\s+)?order|haan\s+order\s+(?:place|confirm)\s+kar\s+do)\b|(?:^|\s)हाँ\s+ऑर्डर\s+कर\s+दो(?:$|\s|[.!?।])/i.test(
     unquoted,
   );
 }
@@ -354,14 +364,22 @@ export async function POST(req: NextRequest) {
     budget: activeUser.budget,
   });
   agentState.language = replyLang;
-  if (structuredIntent.cuisine) {
-    agentState.activeConstraints.cuisine = structuredIntent.cuisine;
+  const turnConstraintUpdate = applyTurnConstraintsToSession(
+    agentState,
+    structuredIntent,
+    latestUserText,
+    activeUser,
+  );
+  // Persist valid conversation budgets and temp allergies BEFORE calling Gemini
+  // so provider timeouts NEVER silently drop newly expressed restrictions.
+  if (
+    turnConstraintUpdate.budgetUpdated ||
+    turnConstraintUpdate.newlyAddedTempAllergens.length > 0
+  ) {
+    await persistDistributedSessionState(agentState).catch(() => {});
   }
-  if (structuredIntent.budget) {
-    agentState.activeConstraints.budgetInr = structuredIntent.budget.amountInr;
-    agentState.activeConstraints.strictBudget =
-      structuredIntent.budget.mode === "strict";
-  }
+  const effectiveConstraints = resolveEffectiveConstraints(activeUser, agentState);
+  const effectiveUser = withEffectiveSafetyProfile(activeUser, effectiveConstraints);
 
   const partnerCtx = await resolveScopedPartnerContext(activeUser.id).catch(
     () => null,
@@ -369,7 +387,7 @@ export async function POST(req: NextRequest) {
 
   // Use a live cart snapshot for reference resolution & fast paths (customers only)
   const liveCartForAgent = !partnerCtx
-    ? await viewCart(activeUser).catch(() => null)
+    ? await viewCart(effectiveUser).catch(() => null)
     : null;
   const referenceResolution = resolveConversationalReference(
     structuredIntent,
@@ -379,7 +397,7 @@ export async function POST(req: NextRequest) {
 
   if (!partnerCtx) {
     const fast = await tryDeterministicFastPath({
-      user: activeUser,
+      user: effectiveUser,
       intent: structuredIntent,
       state: agentState,
       resolution: referenceResolution,
@@ -454,15 +472,15 @@ export async function POST(req: NextRequest) {
           const cached = toolCache.get(cacheKey);
           if (cached) return cached;
           try {
-            let data = await searchRestaurants(activeUser, args);
+            let data = await searchRestaurants(effectiveUser, args);
             if (data.restaurants.length === 0 && args.query) {
-              data = await searchRestaurants(activeUser, {
+              data = await searchRestaurants(effectiveUser, {
                 ...args,
                 query: undefined,
               });
             }
             const topIds = data.restaurants.slice(0, 5).map((r) => r.id);
-            const allowedVeg = allowedVegTypesForDiet(activeUser.diet);
+            const allowedVeg = allowedVegTypesForDiet(effectiveUser.diet);
             const safeDishesByRest = new Map<
               string,
               Array<{
@@ -483,14 +501,14 @@ export async function POST(req: NextRequest) {
                   restaurantId: { in: topIds },
                   isAvailable: true,
                   vegType: { in: allowedVeg },
-                  ...(activeUser.diet === "jain" ? { jainFriendly: true } : {}),
-                  ...(activeUser.budget > 0 ? { price: { lte: activeUser.budget } } : {}),
+                  ...(effectiveUser.diet === "jain" ? { jainFriendly: true } : {}),
+                  ...(effectiveUser.budget > 0 ? { price: { lte: effectiveUser.budget } } : {}),
                 },
                 orderBy: [{ rating: "desc" }, { price: "asc" }],
                 take: 80,
               });
               for (const d of previewDishes) {
-                if (!validateDishForUser(d, activeUser).allowed) continue;
+                if (!validateDishForUser(d, effectiveUser).allowed) continue;
                 const list = safeDishesByRest.get(d.restaurantId) ?? [];
                 if (list.length < 5) {
                   list.push({
@@ -521,10 +539,25 @@ export async function POST(req: NextRequest) {
                 "untrusted_data",
               ),
               ...data,
-              restaurants: data.restaurants.map((r) => ({
-                ...r,
-                topSafeDishes: safeDishesByRest.get(r.id) ?? [],
-              })),
+              restaurants: data.restaurants.map((r) => {
+                const safeDishes = safeDishesByRest.get(r.id) ?? [];
+                const minDishPrice =
+                  safeDishes.length > 0
+                    ? Math.min(...safeDishes.map((d) => d.price))
+                    : null;
+                const minPayableBreakdown =
+                  minDishPrice !== null
+                    ? computeSingleKitchenInrTotals(minDishPrice)
+                    : null;
+                return {
+                  ...r,
+                  topSafeDishes: safeDishes,
+                  estimatedMinPayableInr: minPayableBreakdown?.totalAmount ?? null,
+                  estimatedMinPayableNote: minPayableBreakdown
+                    ? `₹${minDishPrice} item + ₹${minPayableBreakdown.taxAmount} GST + ₹${minPayableBreakdown.deliveryFee} delivery = ₹${minPayableBreakdown.totalAmount}`
+                    : null,
+                };
+              }),
             };
             recordDisplayedResults(agentState, {
               restaurants: result.restaurants.map((r) => ({
@@ -579,7 +612,7 @@ export async function POST(req: NextRequest) {
           const cached = toolCache.get(cacheKey);
           if (cached) return cached;
           try {
-            const data = await getMenu(activeUser, restaurantId, filters);
+            const data = await getMenu(effectiveUser, restaurantId, filters);
             const result = {
               ok: true,
               latencyMs: Date.now() - startedAt,
@@ -629,8 +662,22 @@ export async function POST(req: NextRequest) {
             return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
           }
           try {
-            const cart = await addToCart(activeUser, args);
+            const cart = await addToCart(effectiveUser, args);
             invalidatePreviewIfChanged(agentState, { forceInvalidate: true });
+            const addedDishMeta = agentState.displayedDishes.find((d) => d.dishId === args.dishId);
+            const isAccompaniment =
+              /\b(accompaniment|goes well|pair|side|extra|starter|dessert|drink|beverage|lassi|roti|naan|raita)\b/i.test(
+                latestUserText,
+              );
+            recordLastAction(agentState, {
+              actionType: args.replaceCart ? "REPLACE_CART" : "ADD_QUANTITY",
+              dishId: args.dishId,
+              dishName: addedDishMeta?.name ?? args.dishId,
+              restaurantId: addedDishMeta?.restaurantId,
+              quantity: args.quantity,
+              isAccompaniment,
+              executed: true,
+            });
             agentState.selectedDishIds = [
               args.dishId,
               ...agentState.selectedDishIds.filter((id) => id !== args.dishId),
@@ -657,7 +704,7 @@ export async function POST(req: NextRequest) {
             return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
           }
           try {
-            const cart = await viewCart(activeUser);
+            const cart = await viewCart(effectiveUser);
             return { ok: true, latencyMs: Date.now() - startedAt, cart };
           } catch (err) {
             return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
@@ -862,7 +909,7 @@ export async function POST(req: NextRequest) {
 
       optimize_meal_combo: tool({
         description:
-          "CHAT-ONLY helper: run the bounded constraint-aware meal-combination optimizer over live open menu items for 1 or more people with mixed diets, individual allergies, strict ALL-INCLUSIVE payable budget (includes 5% GST + ₹30/kitchen delivery), nutrition goals, and optional ETA deadline. Never relaxes allergies.",
+          "CHAT-ONLY helper: run the bounded constraint-aware meal-combination optimizer over live open menu items for 1 or more people with mixed diets, individual allergies, strict ALL-INCLUSIVE payable budget (includes 5% GST + ₹30/kitchen delivery), nutrition goals, and optional ETA deadline. Never relaxes allergies. CRITICAL: NEVER merge independently mentioned people into one participant (e.g. 'one is Jain, one has a peanut allergy' = 2 separate participant entries!). Always display every participant's assigned dish, restaurant, and exact total.",
         parameters: z.object({
           budgetInr: z.number().int().positive().max(50000),
           nutritionGoal: z.enum(["high_protein", "calorie_deficit", "balanced"]).optional(),
@@ -891,12 +938,9 @@ export async function POST(req: NextRequest) {
               where: {
                 isAvailable: true,
                 restaurant: {
-                  city: { equals: activeUser.city, mode: "insensitive" },
+                  city: { equals: effectiveUser.city, mode: "insensitive" },
                   isOpen: true,
-                  isSuspended: false,
-                  isDemo: false,
-                  isDemoTemplate: false,
-                  NOT: { name: { startsWith: "Staging " } },
+                  ...PUBLIC_CATALOG_RESTAURANT_WHERE,
                 },
               },
               select: {
@@ -1287,15 +1331,17 @@ export async function POST(req: NextRequest) {
         execute: async ({ dishQueryA, dishQueryB }) => {
           const startedAt = Date.now();
           try {
-            const allowedVeg = allowedVegTypesForDiet(activeUser.diet);
+            const allowedVeg = allowedVegTypesForDiet(effectiveUser.diet);
             const findBest = async (q: string) => {
               const rows = await prisma.dish.findMany({
                 where: {
+                  isAvailable: true,
                   vegType: { in: allowedVeg },
-                  ...(activeUser.diet === "jain" ? { jainFriendly: true } : {}),
+                  ...(effectiveUser.diet === "jain" ? { jainFriendly: true } : {}),
                   restaurant: {
-                    city: { equals: activeUser.city, mode: "insensitive" },
+                    city: { equals: effectiveUser.city, mode: "insensitive" },
                     isOpen: true,
+                    ...PUBLIC_CATALOG_RESTAURANT_WHERE,
                   },
                   OR: [
                     { id: { equals: q, mode: "insensitive" } },
@@ -1309,7 +1355,7 @@ export async function POST(req: NextRequest) {
               const safe = rows.find(
                 (d) =>
                   validateRestaurantOpen(d.restaurant).allowed &&
-                  validateDishForUser(d, activeUser).allowed,
+                  validateDishForUser(d, effectiveUser).allowed,
               );
               return safe ?? null;
             };
@@ -1380,7 +1426,7 @@ export async function POST(req: NextRequest) {
 
       update_user_preferences: tool({
         description:
-          "Update the authenticated user's persisted budget (INR), dietary preference, fitness goal, or avoided allergens in PostgreSQL. Always call this when the user asks to raise/lower/set their budget (e.g. 'increase my budget to 5000', '5000 ka', 'paanch hazaar kar do') or change their nutrition goal or diet.",
+          "Update the authenticated user's PERMANENT saved budget (INR), dietary preference, fitness goal, or avoided allergens in PostgreSQL. ONLY call for budget when the user explicitly requests saving/changing their permanent/default/usual budget (e.g. 'increase my budget to 5000', 'save as default'). Do NOT call this for temporary meal/daily conversation budgets like 'daily budget of ₹700' or 'keep it under ₹300'.",
         parameters: z.object({
           budget: z.number().int().min(100).max(100000).optional(),
           diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]).optional(),
@@ -1390,16 +1436,32 @@ export async function POST(req: NextRequest) {
         execute: async (args) => {
           const startedAt = Date.now();
           try {
+            // Never permanently mutate User.budget for temporary conversation/daily budgets
+            const allowPermanentBudget =
+              args.budget !== undefined && isExplicitPermanentPreferenceRequest(latestUserText);
+            if (args.budget !== undefined && !allowPermanentBudget) {
+              agentState.activeConstraints.budgetInr = args.budget;
+              agentState.activeConstraints.strictBudget = true;
+            }
+            const updateData: Record<string, unknown> = {
+              ...(allowPermanentBudget ? { budget: args.budget } : {}),
+              ...(args.diet !== undefined ? { diet: args.diet } : {}),
+              ...(args.fitnessGoal !== undefined ? { fitnessGoal: args.fitnessGoal } : {}),
+              ...(args.allergens !== undefined
+                ? { allergens: Array.from(new Set([...activeUser.allergens, ...args.allergens.map((a) => a.toLowerCase())])) }
+                : {}),
+            };
+            if (Object.keys(updateData).length === 0) {
+              return {
+                ok: true,
+                temporaryOnly: true,
+                latencyMs: Date.now() - startedAt,
+                message: `Applied ₹${args.budget} as your temporary conversation budget without modifying your permanent profile default (₹${activeUser.budget}).`,
+              };
+            }
             const updated = await prisma.user.update({
               where: { id: activeUser.id },
-              data: {
-                ...(args.budget !== undefined ? { budget: args.budget } : {}),
-                ...(args.diet !== undefined ? { diet: args.diet } : {}),
-                ...(args.fitnessGoal !== undefined ? { fitnessGoal: args.fitnessGoal } : {}),
-                ...(args.allergens !== undefined
-                  ? { allergens: Array.from(new Set(args.allergens.map((a) => a.toLowerCase()))) }
-                  : {}),
-              },
+              data: updateData,
             });
             activeUser.budget = updated.budget;
             activeUser.diet = updated.diet;
@@ -1424,9 +1486,10 @@ export async function POST(req: NextRequest) {
 
       plan_day_meals: tool({
         description:
-          "CHAT-ONLY helper: ONLY call this when the user explicitly asks for a FULL DAY / 1-DAY / whole-day meal plan covering multiple meals (e.g. 'plan my day', 'full day meal plan', or confirms building a day plan after updating budget). NEVER call this for a single meal like 'plan my dinner' or 'lunch ideas'.",
+          "CHAT-ONLY helper: ONLY call this when the user explicitly asks for a FULL DAY / 1-DAY / whole-day meal plan covering multiple meals (e.g. 'plan breakfast, lunch and dinner', 'full day meal plan'). Default mealCount is 3 (Breakfast, Lunch, Dinner). Only set mealCount: 4 when the user explicitly asks for a snack too.",
         parameters: z.object({
           dailyBudgetInr: z.number().int().min(200).max(100000).optional(),
+          mealCount: z.number().int().min(2).max(4).default(3).optional(),
           goal: z
             .enum(["high_protein", "calorie_deficit", "balanced"])
             .optional(),
@@ -1435,7 +1498,8 @@ export async function POST(req: NextRequest) {
         execute: async (args) => {
           const startedAt = Date.now();
           try {
-            const budget = args.dailyBudgetInr ?? Math.max(activeUser.budget, 500);
+            const requestedSlots = args.mealCount ?? 3;
+            const budget = args.dailyBudgetInr ?? Math.max(effectiveConstraints.effectiveBudgetInr, 500);
             const activeGoal =
               args.goal ??
               (activeUser.fitnessGoal === "high_protein" ||
@@ -1443,16 +1507,17 @@ export async function POST(req: NextRequest) {
               activeUser.fitnessGoal === "balanced"
                 ? activeUser.fitnessGoal
                 : "balanced");
-            const allowedVeg = allowedVegTypesForDiet(activeUser.diet);
+            const allowedVeg = allowedVegTypesForDiet(effectiveUser.diet);
             const candidates = await prisma.dish.findMany({
               where: {
                 vegType: { in: allowedVeg },
                 isAvailable: true,
-                ...(activeUser.diet === "jain" ? { jainFriendly: true } : {}),
+                ...(effectiveUser.diet === "jain" ? { jainFriendly: true } : {}),
                 price: { lte: Math.round(budget * 0.6) },
                 restaurant: {
-                  city: { equals: activeUser.city, mode: "insensitive" },
+                  city: { equals: effectiveUser.city, mode: "insensitive" },
                   isOpen: true,
+                  ...PUBLIC_CATALOG_RESTAURANT_WHERE,
                 },
               },
               include: { restaurant: true },
@@ -1463,7 +1528,7 @@ export async function POST(req: NextRequest) {
             const safe = candidates.filter(
               (d) =>
                 validateRestaurantOpen(d.restaurant).allowed &&
-                validateDishForUser(d, activeUser).allowed,
+                validateDishForUser(d, effectiveUser).allowed,
             );
 
             const LOW_PROTEIN_SNACKS_RE =
@@ -1549,10 +1614,10 @@ export async function POST(req: NextRequest) {
               };
             };
 
-            const slots = [
+            const slotCandidates = [
               pickForSlot(
-                "Morning / Pre-Workout",
-                "7:30 AM",
+                "Breakfast",
+                "8:00 AM",
                 activeGoal === "high_protein"
                   ? /sprouts|paneer|egg|chana|idli|dosa|oats|upma|salad/i
                   : /idli|poha|upma|dosa|oats|salad/i,
@@ -1566,40 +1631,54 @@ export async function POST(req: NextRequest) {
                   : /thali|rice|dal|biryani|bowl|roti/i,
                 Math.round(budget * 0.35),
               ),
+              ...(requestedSlots >= 4
+                ? [
+                    pickForSlot(
+                      "Evening Snack",
+                      "5:30 PM",
+                      activeGoal === "high_protein"
+                        ? /tikka|sprouts|paneer|chana|egg|kebab|salad|curd/i
+                        : /tikka|sprouts|roll|paneer|salad/i,
+                      Math.round(budget * 0.18),
+                    ),
+                  ]
+                : []),
               pickForSlot(
-                "Post-Activity / Snack",
-                "5:30 PM",
-                activeGoal === "high_protein"
-                  ? /tikka|sprouts|paneer|chana|egg|kebab|salad|curd/i
-                  : /tikka|sprouts|roll|paneer|salad/i,
-                Math.round(budget * 0.22),
-              ),
-              pickForSlot(
-                "Light Dinner",
+                "Dinner",
                 "8:30 PM",
                 activeGoal === "high_protein"
                   ? /paneer|dal|grill|tikka|tandoori|chicken|fish|egg|salad|khichdi/i
                   : /soup|khichdi|dal|salad|idli|paneer|grill/i,
                 Math.max(120, budget - spent),
               ),
-            ].filter(Boolean);
+            ];
+            const slots = slotCandidates.filter(Boolean);
+            const estimatedDeliveryFeeInr = slots.length * 30;
+            const estimatedGstInr = Math.round(spent * 0.05);
+            const estimatedPayableWithFeesInr = spent + estimatedGstInr + estimatedDeliveryFeeInr;
 
             return {
               ok: true,
               latencyMs: Date.now() - startedAt,
               mealPlan: {
-                city: activeUser.city,
-                diet: activeUser.diet,
+                city: effectiveUser.city,
+                diet: effectiveUser.diet,
                 goal: activeGoal,
                 dailyBudgetInr: budget,
-                totalEstimatedInr: spent,
+                requestedMealCount: requestedSlots,
+                totalItemsSubtotalInr: spent,
+                estimatedGstInr,
+                estimatedDeliveryFeeInr,
+                estimatedPayableWithFeesInr,
+                withinBudgetWithFees: estimatedPayableWithFeesInr <= budget,
+                totalEstimatedInr: estimatedPayableWithFeesInr,
                 totalEstimatedProteinMin: totalProteinMin,
                 totalEstimatedProteinMax: totalProteinMax,
                 totalEstimatedKcalMin: totalKcalMin,
                 totalEstimatedKcalMax: totalKcalMax,
                 scheduleNote: args.scheduleNote ?? null,
                 disclaimer:
-                  "Illustrative heuristic estimates based on dish name & dietary category (not lab-verified restaurant nutrition). Scheduled future delivery is not supported.",
+                  "Illustrative heuristic estimates based on dish name & dietary category (not lab-verified restaurant nutrition). Separate meal orders each incur ₹30 delivery + 5% GST. Scheduled future delivery is not supported.",
                 slots,
               },
             };
@@ -1630,12 +1709,13 @@ export async function POST(req: NextRequest) {
             prisma.dish.findMany({
               where: {
                 isAvailable: true,
-                vegType: { in: allowedVegTypesForDiet(activeUser.diet) },
-                ...(activeUser.diet === "jain" ? { jainFriendly: true } : {}),
-                price: { lte: Math.max(activeUser.budget, 200) },
+                vegType: { in: allowedVegTypesForDiet(effectiveUser.diet) },
+                ...(effectiveUser.diet === "jain" ? { jainFriendly: true } : {}),
+                price: { lte: Math.max(effectiveConstraints.effectiveBudgetInr, 150) },
                 restaurant: {
-                  city: { equals: activeUser.city, mode: "insensitive" },
+                  city: { equals: effectiveUser.city, mode: "insensitive" },
                   isOpen: true,
+                  ...PUBLIC_CATALOG_RESTAURANT_WHERE,
                 },
               },
               include: { restaurant: true },
@@ -1893,6 +1973,26 @@ export async function POST(req: NextRequest) {
               }
             },
           }),
+          get_partner_menu: tool({
+            description:
+              "List the authenticated partner restaurant's menu items sorted by current unit selling price (highest to lowest), including dishId, name, category, unit price (INR), and isAvailable status. ALWAYS call this when asked for the most expensive/cheapest dish — NEVER use sales revenue from get_partner_analytics as a substitute for selling price.",
+            parameters: z.object({
+              sortBy: z.enum(["price_desc", "price_asc"]).default("price_desc").optional(),
+            }),
+            execute: async ({ sortBy }) => {
+              const startedAt = Date.now();
+              const sorted = [...partnerCtx.menuItems].sort((a, b) =>
+                sortBy === "price_asc" ? a.price - b.price : b.price - a.price,
+              );
+              return {
+                ok: true,
+                latencyMs: Date.now() - startedAt,
+                restaurantName: partnerCtx.restaurantName,
+                mostExpensiveDish: sorted[0] ?? null,
+                dishes: sorted,
+              };
+            },
+          }),
           partner_toggle_dish_availability: tool({
             description:
               "Toggle a menu item's availability (in stock / out of stock) for the authenticated partner restaurant.",
@@ -2001,10 +2101,21 @@ export async function POST(req: NextRequest) {
         `- Partner Role: **${partnerCtx.role}** | Environment: **${partnerCtx.isDemo ? "DEMO SANDBOX" : "LIVE RESTAURANT"}**`,
         `- **STRICT PARTNER RULES:**`,
         `  1. When the partner asks about revenue, peak order times, last N days performance, top dishes, repeat customers, prep time, or reviews, ALWAYS call \`get_partner_analytics\` (with \`days\` matching their question, e.g., \`days: 5\` for "last 5 days").`,
-        `  2. When they ask about active/pending/recent kitchen orders, call \`get_partner_orders\`.`,
-        `  3. **NEVER** call customer \`track_order\` for restaurant analytics questions and **NEVER** suggest ordering lunch for them as a diner.`,
-        `  4. Report ONLY exact figures returned by the tools. Never fabricate metrics. Clearly note "${partnerCtx.isDemo ? "Demo Sandbox dataset" : "Live restaurant records"}" when summarizing.`,
+        `  2. When asked about the **most expensive** or **cheapest** dish (or menu prices/availability), ALWAYS call \`get_partner_menu\` — unit selling price is NOT revenue! Never disable a dish based on analytics revenue.`,
+        `  3. When they ask about active/pending/recent kitchen orders, call \`get_partner_orders\`.`,
+        `  4. **NEVER** call customer \`track_order\` for restaurant analytics questions and **NEVER** suggest ordering lunch for them as a diner.`,
+        `  5. Report ONLY exact figures returned by the tools. Never fabricate metrics. Clearly note "${partnerCtx.isDemo ? "Demo Sandbox dataset" : "Live restaurant records"}" when summarizing.`,
       ].join("\n"),
+    );
+  } else {
+    extraContextSections.push(
+      formatEffectiveConstraintsForPrompt(
+        effectiveConstraints,
+        liveCartForAgent?.totalAmount ?? 0,
+      ),
+    );
+    extraContextSections.push(
+      `## Strict Comparison & Pricing Rules\n- When comparing restaurants, ALWAYS compare actual comparable payable totals (\`estimatedMinPayableInr\` incl. 5% GST + ₹30 delivery) — NEVER compare only price bands (\`₹₹/₹₹₹\`).\n- Never claim unknown preparation methods (e.g. steamed vs fried) as verified facts unless stated in dish attributes.\n- Never call an item affordable if its payable total exceeds the user's effective maximum budget.`,
     );
   }
   if (body.visionContext?.dishName) {

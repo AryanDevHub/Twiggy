@@ -393,12 +393,17 @@ export function createGroundedResponseStream(
   let pendingSentence = "";
   let fullOriginalText = "";
   const toolSummaries: string[] = [];
+  const toolCallNamesById = new Map<string, string>();
+  let committedOrder = false;
+  let committedCartMutation = false;
+  let committedProfileChange = false;
   const allViolations: string[] = [];
   const reader = source.getReader();
 
   const recordToolResult = (line: string) => {
     try {
       const parsed = JSON.parse(line.slice(2)) as {
+        toolCallId?: string;
         result?: {
           ok?: boolean;
           error?: string;
@@ -406,6 +411,7 @@ export function createGroundedResponseStream(
           conflicts?: string[];
           details?: { conflicts?: string[] };
           cart?: { totalAmount?: number; items?: Array<{ name?: string; quantity?: number }>; estimatedEtaMinutes?: number | null };
+          updated?: { budget?: number; diet?: string; fitnessGoal?: string; allergens?: string[] };
           order?: {
             order_id?: string;
             orders?: Array<{ order_id?: string; totalAmount?: number; etaMinutes?: number }>;
@@ -415,11 +421,19 @@ export function createGroundedResponseStream(
           cancellation?: { order_id?: string; orderId?: string };
           tracking?: { order_id?: string; status?: string; totalAmount?: number; remainingEtaMinutes?: number };
           preview?: { confirmation_id?: string; summary?: { totalAmount?: number; estimatedEtaMinutes?: number } };
-          plan?: { feasible?: boolean; status?: string; explanation?: string; payableTotalInr?: number; maxEtaMinutes?: number };
+          plan?: {
+            feasible?: boolean;
+            status?: string;
+            explanation?: string;
+            payableTotalInr?: number;
+            maxEtaMinutes?: number;
+            selections?: Array<{ participantName?: string; dish?: { name?: string; restaurantName?: string; price?: number } }>;
+          };
           restaurants?: Array<{ name?: string; id?: string }>;
           dishes?: Array<{ name?: string; price?: number }>;
         };
       };
+      const toolName = parsed?.toolCallId ? toolCallNamesById.get(parsed.toolCallId) : undefined;
       const r = parsed?.result;
       if (!r) return;
       if (!r.ok) {
@@ -432,14 +446,23 @@ export function createGroundedResponseStream(
         if (r.message) toolSummaries.push(r.message);
         return;
       }
+      if (r.updated) {
+        committedProfileChange = true;
+      }
       if (typeof r.cart?.totalAmount === "number") {
         evidence.verifiedTotalsInr.push(r.cart.totalAmount);
         if (Array.isArray(r.cart.items)) {
+          const isReadOnlyCart = toolName === "view_cart";
+          if (!isReadOnlyCart) committedCartMutation = true;
           if (r.cart.items.length === 0) {
             toolSummaries.push("Your cart is currently empty.");
           } else {
             const list = r.cart.items.map((i) => `${i.quantity ?? 1}× ${i.name ?? "item"}`).join(", ");
-            toolSummaries.push(`Cart updated: ${list}. Verified total payable: ₹${r.cart.totalAmount} (includes 5% GST + delivery).`);
+            toolSummaries.push(
+              isReadOnlyCart
+                ? `Your cart currently has: ${list}. Verified total payable: ₹${r.cart.totalAmount} (includes 5% GST + delivery).`
+                : `Cart updated: ${list}. Verified total payable: ₹${r.cart.totalAmount} (includes 5% GST + delivery).`,
+            );
           }
         }
       }
@@ -447,6 +470,7 @@ export function createGroundedResponseStream(
         evidence.verifiedEtaMinutes!.push(r.cart.estimatedEtaMinutes);
       }
       if (r.order?.order_id) {
+        committedOrder = true;
         evidence.placedOrderIds.push(r.order.order_id);
         if (typeof r.order.totalAmount === "number") {
           evidence.verifiedTotalsInr.push(r.order.totalAmount);
@@ -499,7 +523,18 @@ export function createGroundedResponseStream(
             evidence.verifiedEtaMinutes!.push(r.plan.maxEtaMinutes);
           }
         }
-        if (r.plan.explanation) toolSummaries.push(r.plan.explanation);
+        if (r.plan.explanation) {
+          const assignments =
+            Array.isArray(r.plan.selections) && r.plan.selections.length > 0
+              ? r.plan.selections
+                  .map(
+                    (s) =>
+                      `- **${s.participantName ?? "Diner"}:** ${s.dish?.name ?? "Dish"} (${s.dish?.restaurantName ?? "Kitchen"}, ₹${s.dish?.price ?? "?"})`,
+                  )
+                  .join("\n")
+              : "";
+          toolSummaries.push(assignments ? `${r.plan.explanation}\n${assignments}` : r.plan.explanation);
+        }
       }
       if (Array.isArray(r.restaurants) && r.restaurants.length > 0 && toolSummaries.length === 0) {
         toolSummaries.push(`Found ${r.restaurants.length} open option(s): ${r.restaurants.slice(0, 4).map((x) => x.name).filter(Boolean).join(", ")}.`);
@@ -554,6 +589,13 @@ export function createGroundedResponseStream(
       } catch {
         // fall through to emit unchanged
       }
+    } else if (line.startsWith("9:")) {
+      try {
+        const call = JSON.parse(line.slice(2)) as { toolCallId?: string; toolName?: string };
+        if (call.toolCallId && call.toolName) {
+          toolCallNamesById.set(call.toolCallId, call.toolName);
+        }
+      } catch {}
     } else if (line.startsWith("a:")) {
       // Flush any non-consequential text before tool evidence arrives? No — keep ordered after tool line
       recordToolResult(line);
@@ -586,12 +628,17 @@ export function createGroundedResponseStream(
               pendingSentence = "";
               enqueuedCount += 1;
             }
-            // Guarantee ZERO silent / tool-only empty responses
+            // Guarantee ZERO silent / tool-only empty responses, accurately reporting committed mutations
             if (fullOriginalText.trim().length === 0) {
+              const stateNote = [
+                committedOrder ? "An order was placed." : "No order was placed.",
+                committedCartMutation ? "Your cart was updated." : "No cart mutation occurred.",
+                committedProfileChange ? "Your profile preferences were updated." : "No profile change occurred.",
+              ].join(" ");
               const fallback =
                 toolSummaries.length > 0
                   ? toolSummaries.slice(-3).join("\n\n")
-                  : "I ran into a temporary issue generating a reply. No unconfirmed order was placed — please retry or check your cart/orders.";
+                  : `I ran into a temporary issue generating a reply. ${stateNote} Please retry or check your cart/orders.`;
               controller.enqueue(encoder.encode(`0:${JSON.stringify(fallback)}\n`));
               enqueuedCount += 1;
             }

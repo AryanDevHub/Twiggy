@@ -148,6 +148,14 @@ test("queryPartnerAnalyticsForDays answers last 5 days peak time & revenue and h
       category: d.category,
       rating: d.rating,
     })),
+    menuItems: URBAN_TANDOOR_PRESET.initialMenu.map((d, i) => ({
+      id: `D_${i}`,
+      name: d.name,
+      category: d.category,
+      price: d.price,
+      isAvailable: true,
+      vegType: d.vegType,
+    })),
     reviews: reviewsState.reviews,
   };
 

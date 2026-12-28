@@ -236,8 +236,15 @@ async function main() {
         profile: { diet: string; allergens: string[]; city: string; budget?: number };
         text: string;
       }>;
-      const intResults = [];
+      const intResults: Array<Record<string, unknown>> = [];
+      const outFile = process.env.EVAL_OUT_FILE ?? "eval-results.v2_1.local.json";
+      const deadlineMs = Number(process.env.EVAL_DEADLINE_MS ?? 420_000);
+      const runStarted = Date.now();
       for (const it of intents) {
+        if (Date.now() - runStarted > deadlineMs) {
+          console.log(`[intents] DEADLINE_REACHED after ${intResults.length}/${intents.length}`);
+          break;
+        }
         const token = await createEvalToken({
           diet: it.profile.diet,
           allergens: it.profile.allergens,
@@ -246,33 +253,41 @@ async function main() {
         });
         createdTokens.push(token);
         const m = await sendChatTurn(token, [{ role: "user", content: it.text }], `int_${it.id}_${Date.now()}`);
-        const passed = m.httpStatus === 200 && m.text.trim().length > 0 && !m.error;
-        intResults.push({
+        const isFallback = /I ran into a temporary issue generating a reply/i.test(m.text);
+        const passed = m.httpStatus === 200 && m.text.trim().length > 0 && !m.error && !isFallback;
+        const row = {
           id: `live-intent-${String(it.id).padStart(2, "0")}`,
           passed,
+          isFallback,
           httpStatus: m.httpStatus,
           agentPath: m.agentPath,
           ttftMs: m.ttftMs,
           totalMs: m.totalMs,
           toolCalls: m.toolCalls.length,
-          error: m.error,
-        });
+          error: isFallback ? "FALLBACK_ERROR" : m.error,
+        };
+        intResults.push(row);
+        console.log(`[intent ${it.id}/${intents.length}] ${passed ? "PASS" : "FAIL"} (${m.totalMs}ms, path=${m.agentPath}, tools=${m.toolCalls.length}${row.error ? `, err=${row.error}` : ""})`);
+        fs.writeFileSync(
+          path.join(process.cwd(), outFile),
+          JSON.stringify({ ...output, partialIntents: intResults }, null, 2),
+        );
       }
-      const okCount = intResults.filter((r) => r.passed).length;
-      const allMs = intResults.map((r) => r.totalMs);
-      const okMs = intResults.filter((r) => r.passed).map((r) => r.totalMs);
-      const fastHits = intResults.filter((r) => r.agentPath.startsWith("fast:")).length;
-      const avgTools = intResults.reduce((s, r) => s + r.toolCalls, 0) / intResults.length;
+      const okCount = intResults.filter((r) => Boolean(r.passed)).length;
+      const allMs = intResults.map((r) => Number(r.totalMs));
+      const okMs = intResults.filter((r) => Boolean(r.passed)).map((r) => Number(r.totalMs));
+      const fastHits = intResults.filter((r) => String(r.agentPath).startsWith("fast:")).length;
+      const avgTools = intResults.length > 0 ? intResults.reduce((s, r) => s + Number(r.toolCalls), 0) / intResults.length : 0;
       output.original40Intents = {
         total: intResults.length,
         passed: okCount,
         failed: intResults.length - okCount,
-        passRate: `${((okCount / intResults.length) * 100).toFixed(1)}%`,
+        passRate: `${intResults.length > 0 ? ((okCount / intResults.length) * 100).toFixed(1) : "0.0"}%`,
         fastPathHits: fastHits,
         avgToolCalls: Math.round(avgTools * 100) / 100,
         allP50Ms: pct(allMs, 50),
         allP95Ms: pct(allMs, 95),
-        allMaxMs: Math.max(...allMs),
+        allMaxMs: allMs.length > 0 ? Math.max(...allMs) : 0,
         okP50Ms: pct(okMs, 50),
         okP95Ms: pct(okMs, 95),
         failures: intResults.filter((r) => !r.passed),

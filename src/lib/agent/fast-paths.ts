@@ -6,6 +6,7 @@ import {
 } from "@/lib/commerce";
 import { prisma } from "@/lib/prisma";
 import { sanitizeDescription } from "@/lib/policy";
+import { isBudgetOnlyConstraintText } from "./constraints";
 import { classifyAgentFailure, retryReadOnly } from "./reliability";
 import type { StructuredIntent } from "./intent";
 import {
@@ -28,6 +29,7 @@ export interface FastPathResult {
 function formatCartSummary(
   cart: Awaited<ReturnType<typeof viewCart>>,
   lang: StructuredIntent["language"],
+  effectiveBudgetInr?: number,
 ): string {
   if (cart.items.length === 0) {
     if (lang === "hi") return "आपका कार्ट अभी खाली है। बताएं आज आप क्या ऑर्डर करना चाहेंगे?";
@@ -53,6 +55,9 @@ function formatCartSummary(
         ? `Aapke cart mein yeh items hain${kitchenNote}:`
         : `Here's what's in your cart${kitchenNote}:`;
 
+  const budgetToUse = effectiveBudgetInr ?? cart.budget.userBudget;
+  const delta = budgetToUse - cart.totalAmount;
+
   return [
     header,
     ...lines,
@@ -61,9 +66,9 @@ function formatCartSummary(
     `Taxes (5% GST): ₹${cart.taxAmount}`,
     `Delivery fee: ₹${cart.deliveryFee}${cart.isMultiRestaurant && cart.restaurants ? ` (₹30 × ${cart.restaurants.length} kitchens)` : ""}`,
     `**Total payable: ₹${cart.totalAmount}**`,
-    cart.budget.withinBudget
-      ? `✓ Within your ₹${cart.budget.userBudget} budget.`
-      : `⚠ ₹${Math.abs(cart.budget.delta)} above your ₹${cart.budget.userBudget} budget.`,
+    delta >= 0
+      ? `✓ Within your ₹${budgetToUse} budget.`
+      : `⚠ ₹${Math.abs(delta)} above your ₹${budgetToUse} budget.`,
   ].join("\n");
 }
 
@@ -106,6 +111,108 @@ export async function tryDeterministicFastPath(input: {
       replyText: msg,
       outcome: "POLICY_BLOCK",
     };
+  }
+
+  const effectiveBudget = state.activeConstraints.budgetInr ?? user.budget;
+
+  // 1b. Budget-only constraint ("Keep it under ₹300, including delivery") — NEVER mutate cart!
+  if (isBudgetOnlyConstraintText(rawText) && intent.budget && !voiceMode) {
+    const liveCart = await retryReadOnly(() => viewCart(user)).catch(() => null);
+    if (liveCart && liveCart.totalAmount > intent.budget.amountInr) {
+      const itemsDesc = liveCart.items.map((i) => `${i.quantity}× ${i.name}`).join(", ");
+      return {
+        handled: true,
+        pathName: "clarify_budget_conflict_existing_cart",
+        replyText: `Your existing cart (${itemsDesc}) is currently **₹${liveCart.totalAmount}** (including 5% GST + ₹${liveCart.deliveryFee} delivery), which is **₹${liveCart.totalAmount - intent.budget.amountInr} above** your **₹${intent.budget.amountInr}** limit.\n\nShould the ₹${intent.budget.amountInr} cap apply to replacing your entire cart, or are you looking for a separate new meal under ₹${intent.budget.amountInr}? (I haven't changed your cart.)`,
+        outcome: "CLARIFICATION",
+      };
+    }
+    return {
+      handled: true,
+      pathName: "set_conversation_budget",
+      replyText: `Got it — I've set your **strict conversation budget to ₹${intent.budget.amountInr}** (all-inclusive, covering 5% GST + ₹30 delivery per kitchen). I didn't add or change anything in your cart or permanent profile. Would you like me to suggest dishes that stay strictly within ₹${intent.budget.amountInr}?`,
+      outcome: "VERIFIED",
+    };
+  }
+
+  // 1c. Demonstrative-only ADD without a valid reference ("Add that one.", "Add it.")
+  if (
+    !voiceMode &&
+    /^(?:please\s+)?(?:add|order)\s+(?:that|this|it)(?:\s+one)?[.!\s]*$/i.test(rawText.trim()) &&
+    state.displayedDishes.length !== 1 &&
+    !resolution.resolvedDish
+  ) {
+    return {
+      handled: true,
+      pathName: "clarify_missing_add_ref",
+      replyText:
+        state.displayedDishes.length === 0
+          ? "Which dish would you like to add? I don't have a specific dish selected or shown yet."
+          : "I have multiple dishes in view — which specific dish (for example, #1 or #2 by name) would you like me to add?",
+      outcome: "CLARIFICATION",
+    };
+  }
+
+  // 1d. Cancel without explicit order ID ("Cancel it.")
+  if (
+    !voiceMode &&
+    (intent.intentType === "CANCEL_ORDER" ||
+      /^(?:please\s+)?cancel\s+(?:it|that|this|my\s+order|the\s+order)[.!?\s]*$/i.test(
+        rawText.trim(),
+      )) &&
+    !resolution.resolvedOrderId
+  ) {
+    const clarify = decideClarification(intent, resolution, user);
+    return {
+      handled: true,
+      pathName: "clarify_cancel_order_id",
+      replyText:
+        clarify.shouldClarify && clarify.question
+          ? `${clarify.question} (No order or cart item was modified.)`
+          : lang === "hi"
+            ? "आप किस ऑर्डर की ID कैंसल करना चाहते हैं? (कोई ऑर्डर या कार्ट बदला नहीं गया।)"
+            : lang === "hinglish"
+              ? "Kaunsi order ID cancel karni hai? (Koi order ya cart change nahi hua.)"
+              : "Which order ID would you like to cancel? (No order or cart item was modified.)",
+      outcome: "CLARIFICATION",
+    };
+  }
+
+  // 1e. Prevent "Remove the extra item you just added" from wiping main cart dish
+  if (
+    !voiceMode &&
+    /\b(extra\s+item|just\s+added|newly\s+added|accompaniment|side\s+item|additional\s+item)\b/i.test(rawText) &&
+    /\b(remove|delete|drop|hata|nikal)\b/i.test(rawText)
+  ) {
+    const liveCart = await retryReadOnly(() => viewCart(user)).catch(() => null);
+    if (liveCart && liveCart.items.length > 0) {
+      const extraId = state.lastAddedExtraDishId;
+      const extraInCart = extraId ? liveCart.items.find((i) => i.dishId === extraId) : undefined;
+      if (!extraInCart) {
+        const list = liveCart.items.map((i) => `${i.quantity}× ${i.name}`).join(", ");
+        return {
+          handled: true,
+          pathName: "clarify_no_extra_item_added",
+          replyText: `No extra item was added in the last step — your existing cart (${list}, **₹${liveCart.totalAmount}** total payable) is unchanged. Which specific item would you like to remove?`,
+          outcome: "CLARIFICATION",
+        };
+      }
+      // Safe surgical removal of ONLY the verified extra item
+      await prisma.cartItem.deleteMany({
+        where: { dishId: extraInCart.dishId, cart: { userId: user.id } },
+      });
+      state.lastAddedExtraDishId = null;
+      invalidatePreviewIfChanged(state, { forceInvalidate: true });
+      const updated = await viewCart(user);
+      return {
+        handled: true,
+        pathName: "remove_extra_cart_item",
+        toolName: "view_cart",
+        toolResult: { ok: true, cart: updated },
+        replyText: `Removed the extra item (**${extraInCart.name}**). Previous preview (if any) was cleared.\n\n${formatCartSummary(updated, lang, effectiveBudget)}`,
+        outcome: "VERIFIED",
+      };
+    }
   }
 
   // 2. Ambiguous quantity on empty cart / missing target clarification
@@ -159,7 +266,7 @@ export async function tryDeterministicFastPath(input: {
         pathName: "view_cart",
         toolName: "view_cart",
         toolResult: { ok: true, cart },
-        replyText: formatCartSummary(cart, lang),
+        replyText: formatCartSummary(cart, lang, effectiveBudget),
         outcome: "VERIFIED",
       };
     } catch (err) {
@@ -301,8 +408,8 @@ export async function tryDeterministicFastPath(input: {
             toolResult: { ok: true, cart: updatedCart },
             replyText:
               nextQty === 0
-                ? `Removed **${resolution.resolvedDish.name}** from your cart. Previous preview (if any) was cleared.\n\n${formatCartSummary(updatedCart, lang)}`
-                : `Updated **${resolution.resolvedDish.name}** to **${nextQty}**. Previous preview (if any) was cleared.\n\n${formatCartSummary(updatedCart, lang)}`,
+                ? `Removed **${resolution.resolvedDish.name}** from your cart. Previous preview (if any) was cleared.\n\n${formatCartSummary(updatedCart, lang, effectiveBudget)}`
+                : `Updated **${resolution.resolvedDish.name}** to **${nextQty}**. Previous preview (if any) was cleared.\n\n${formatCartSummary(updatedCart, lang, effectiveBudget)}`,
             outcome: "VERIFIED",
           };
         }

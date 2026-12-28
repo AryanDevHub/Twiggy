@@ -37,6 +37,26 @@ export type ConfirmationLifecycleState =
   | "CONFIRMED"
   | "INVALIDATED";
 
+export interface LastActionRecord {
+  actionType:
+    | "SUGGESTED"
+    | "ADD_QUANTITY"
+    | "SET_QUANTITY"
+    | "REMOVE_QUANTITY"
+    | "REMOVE_LINE_ITEM"
+    | "REPLACE_LINE_ITEM"
+    | "REPLACE_CART";
+  dishId: string;
+  dishName: string;
+  restaurantId?: string;
+  quantity?: number;
+  isAccompaniment?: boolean;
+  operationId: string;
+  cartRevision: number;
+  executed: boolean;
+  timestamp: number;
+}
+
 export interface AgentSessionState {
   key: string; // `${userId}::${conversationId}`
   userId: string;
@@ -47,6 +67,9 @@ export interface AgentSessionState {
     cuisine?: string;
     budgetInr?: number;
     strictBudget?: boolean;
+    budgetScope?: "saved_default" | "meal" | "cart" | "daily" | "group";
+    tempDiet?: "veg" | "jain" | "eggetarian" | "nonveg";
+    tempAllergens?: string[];
     maxEtaMinutes?: number;
     nutritionGoal?: "high_protein" | "calorie_deficit" | "balanced";
   };
@@ -54,6 +77,8 @@ export interface AgentSessionState {
   displayedRestaurants: DisplayedRestaurantRef[];
   selectedDishIds: string[];
   activeOrderIds: string[];
+  lastAction?: LastActionRecord | null;
+  lastAddedExtraDishId?: string | null;
   cartRevision: number;
   pendingAction: string | null;
   latestValidPreview: PreviewSnapshot | null;
@@ -62,6 +87,7 @@ export interface AgentSessionState {
   tempPreferences: {
     maxSpiceLevel?: number;
     preferCheaper?: boolean;
+    avoidOily?: boolean;
   };
   version: number;
   expiresAt: number;
@@ -468,6 +494,25 @@ export interface ReferenceResolution {
  * "switch the restaurant") using ONLY stable backend IDs stored in session state
  * or live DB cart rows — never hallucinated names.
  */
+export function recordLastAction(
+  state: AgentSessionState,
+  rec: Omit<LastActionRecord, "operationId" | "cartRevision" | "timestamp">,
+): void {
+  state.lastAction = {
+    ...rec,
+    operationId: `op_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    cartRevision: state.cartRevision,
+    timestamp: Date.now(),
+  };
+  if (rec.isAccompaniment && rec.executed && (rec.actionType === "ADD_QUANTITY" || rec.actionType === "SET_QUANTITY")) {
+    state.lastAddedExtraDishId = rec.dishId;
+  }
+  if (rec.actionType === "REMOVE_LINE_ITEM" && rec.dishId === state.lastAddedExtraDishId) {
+    state.lastAddedExtraDishId = null;
+  }
+  state.updatedAt = Date.now();
+}
+
 export function resolveConversationalReference(
   intent: StructuredIntent,
   state: AgentSessionState,
@@ -564,13 +609,31 @@ export function resolveConversationalReference(
     };
   }
 
-  // 4. "make it two" / "remove that" / "add another"
+  // 4. Strict reference resolution for "add that one" / "make it two" / "remove extra item"
   if (
     intent.intentType === "UPDATE_QTY" ||
     intent.intentType === "REMOVE_FROM_CART" ||
     intent.relativeReference === "that_one" ||
     intent.relativeReference === "add_more"
   ) {
+    // Demonstrative-only ADD ("Add that one.") requires a valid displayed/selected dish.
+    if (intent.intentType === "ADD_TO_CART" && intent.relativeReference === "that_one") {
+      if (state.displayedDishes.length === 1) {
+        return { resolvedDish: state.displayedDishes[0], ambiguous: false };
+      }
+      if (state.selectedDishIds.length > 0) {
+        const match = state.displayedDishes.find((d) => d.dishId === state.selectedDishIds[0]);
+        if (match) return { resolvedDish: match, ambiguous: false };
+      }
+      return {
+        ambiguous: true,
+        reason:
+          state.displayedDishes.length === 0
+            ? "No dish is currently selected or in view — please tell me which dish you'd like to add."
+            : "Multiple dishes are in view — please tell me which specific dish (e.g. #1 or #2) you'd like to add.",
+      };
+    }
+
     if (liveCartItems.length === 1) {
       const only = liveCartItems[0]!;
       return {

@@ -22,6 +22,10 @@ import {
 } from "./dish-variants";
 import { createNotificationIdempotent } from "./notifications";
 import { computeSingleKitchenInrTotals } from "./pricing";
+import {
+  isPublicCatalogRestaurant,
+  PUBLIC_CATALOG_RESTAURANT_WHERE,
+} from "./catalog-visibility";
 
 export const TAX_RATE = 0.05; // 5% GST
 export const FLAT_DELIVERY_FEE = 30; // ₹30 flat fee when cart is non-empty
@@ -102,10 +106,7 @@ export async function searchRestaurants(
 
   const where: Prisma.RestaurantWhereInput = {
     city: { equals: targetCity, mode: "insensitive" },
-    isDemo: false,
-    isDemoTemplate: false,
-    isSuspended: false,
-    NOT: { name: { startsWith: "Staging " } },
+    ...PUBLIC_CATALOG_RESTAURANT_WHERE,
   };
 
   if (openOnly) {
@@ -254,7 +255,7 @@ export async function getMenu(
     },
   });
 
-  if (!restaurant || restaurant.isDemo || restaurant.isDemoTemplate || restaurant.isSuspended) {
+  if (!restaurant || !isPublicCatalogRestaurant(restaurant)) {
     throw new CommerceError(
       "NOT_FOUND",
       `Restaurant "${restaurantId}" was not found.`,
@@ -374,7 +375,7 @@ export async function addToCart(
     include: { restaurant: true },
   });
 
-  if (!dish || dish.restaurant.isDemo || dish.restaurant.isDemoTemplate) {
+  if (!dish || !isPublicCatalogRestaurant(dish.restaurant)) {
     throw new CommerceError(
       "NOT_FOUND",
       `Dish "${input.dishId}" was not found.`,

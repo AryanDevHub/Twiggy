@@ -13,6 +13,10 @@ import {
   computeSingleKitchenInrTotals,
   DELIVERY_FEE_PER_KITCHEN_INR,
 } from "@/lib/pricing";
+import {
+  isPublicCatalogRestaurant,
+  PUBLIC_CATALOG_RESTAURANT_WHERE,
+} from "@/lib/catalog-visibility";
 
 export class GroupOrderError extends Error {
   readonly code: string;
@@ -67,7 +71,7 @@ export async function createGroupOrder(hostUser: User, restaurantId?: string) {
     anchorRestaurant = await prisma.restaurant.findUnique({
       where: { id: restaurantId },
     });
-    if (!anchorRestaurant || anchorRestaurant.isDemo || anchorRestaurant.isDemoTemplate) {
+    if (!anchorRestaurant || !isPublicCatalogRestaurant(anchorRestaurant)) {
       throw new GroupOrderError(
         "RESTAURANT_NOT_FOUND",
         `Restaurant ${restaurantId} not found`,
@@ -88,18 +92,14 @@ export async function createGroupOrder(hostUser: User, restaurantId?: string) {
         where: {
           city: { equals: hostUser.city, mode: "insensitive" },
           isOpen: true,
-          isSuspended: false,
-          isDemo: false,
-          isDemoTemplate: false,
+          ...PUBLIC_CATALOG_RESTAURANT_WHERE,
         },
         orderBy: [{ rating: "desc" }, { id: "asc" }],
       })) ??
       (await prisma.restaurant.findFirst({
         where: {
           isOpen: true,
-          isSuspended: false,
-          isDemo: false,
-          isDemoTemplate: false,
+          ...PUBLIC_CATALOG_RESTAURANT_WHERE,
         },
         orderBy: [{ rating: "desc" }, { id: "asc" }],
       }));
