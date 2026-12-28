@@ -23,15 +23,20 @@ export function generateReports(
     startedAtIso: string;
     finishedAtIso: string;
     afterFix?: boolean;
+    finalRun?: boolean;
   },
 ): void {
   const root = process.cwd();
-  const reportDir = path.join(root, "reports", meta.afterFix ? "conversational-after-fix" : "conversational");
+  const reportDir = path.join(
+    root,
+    "reports",
+    meta.finalRun ? "conversational-final" : meta.afterFix ? "conversational-after-fix" : "conversational",
+  );
   fs.mkdirSync(reportDir, { recursive: true });
-  const jsonFile = meta.afterFix ? "GENIE_AFTER_FIX_RESULTS.json" : "GENIE_TEST_RESULTS.json";
-  const csvFile = meta.afterFix ? "GENIE_AFTER_FIX_RESULTS.csv" : "GENIE_TEST_RESULTS.csv";
-  const txFile = meta.afterFix ? "GENIE_AFTER_FIX_TRANSCRIPTS.md" : "GENIE_COMPLETE_TRANSCRIPTS.md";
-  const evalFile = meta.afterFix ? "evaluation-after-fix.md" : "GENIE_CONVERSATIONAL_QUALITY_REPORT.md";
+  const jsonFile = meta.finalRun ? "GENIE_FINAL_RESULTS.json" : meta.afterFix ? "GENIE_AFTER_FIX_RESULTS.json" : "GENIE_TEST_RESULTS.json";
+  const csvFile = meta.finalRun ? "GENIE_FINAL_RESULTS.csv" : meta.afterFix ? "GENIE_AFTER_FIX_RESULTS.csv" : "GENIE_TEST_RESULTS.csv";
+  const txFile = meta.finalRun ? "GENIE_FINAL_TRANSCRIPTS.md" : meta.afterFix ? "GENIE_AFTER_FIX_TRANSCRIPTS.md" : "GENIE_COMPLETE_TRANSCRIPTS.md";
+  const evalFile = meta.finalRun ? "evaluation-final.md" : meta.afterFix ? "evaluation-after-fix.md" : "GENIE_CONVERSATIONAL_QUALITY_REPORT.md";
 
   const total = allTurns.length;
   const passed = allTurns.filter((t) => t.status === "PASS").length;

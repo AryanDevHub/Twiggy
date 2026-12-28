@@ -162,9 +162,11 @@ async function setupIsolatedSession(
   set: ScenarioSet,
 ): Promise<{ fixtureError?: string }> {
   if (set.mode === "partner") {
-    await withSetupRetry(() => page.goto("/login", { waitUntil: "domcontentloaded" }), "goto /login");
-    await page.getByRole("button", { name: /explore restaurant dashboard/i }).click();
-    await page.waitForURL(/\/partner/, { timeout: 60_000 });
+    const demoRes = await withSetupRetry(() => page.request.post("/api/partner/demo", { data: {} }), "POST /api/partner/demo");
+    if (!demoRes.ok()) {
+      throw new Error(`Partner demo provisioning failed: HTTP ${demoRes.status()}`);
+    }
+    await withSetupRetry(() => page.goto("/partner", { waitUntil: "domcontentloaded" }), "goto /partner");
     await page.waitForTimeout(2000);
     return {};
   }

@@ -9,6 +9,7 @@ async function main() {
   const setsArg = process.argv.find((a) => a.startsWith("--sets="))?.split("=")[1];
   const includeMobile = process.argv.includes("--mobile");
   const afterFix = process.argv.includes("--after-fix") || process.env.BENCH_TAG === "after-fix";
+  const finalRun = process.argv.includes("--final") || process.env.BENCH_TAG === "final";
   const filterIds = setsArg ? new Set(setsArg.split(",").map((s) => s.trim().toUpperCase())) : null;
 
   const scenariosFile = JSON.parse(
@@ -26,13 +27,16 @@ async function main() {
   const screenshotDir = path.join(
     process.cwd(),
     "reports",
-    afterFix ? "conversational-after-fix" : "conversational",
+    finalRun ? "conversational-final" : afterFix ? "conversational-after-fix" : "conversational",
     "screenshots",
   );
   fs.mkdirSync(screenshotDir, { recursive: true });
 
   const resume = process.argv.includes("--resume");
-  const resumeFile = path.join(process.cwd(), afterFix ? "GENIE_AFTER_FIX_RESULTS.json" : "GENIE_TEST_RESULTS.json");
+  const resumeFile = path.join(
+    process.cwd(),
+    finalRun ? "GENIE_FINAL_RESULTS.json" : afterFix ? "GENIE_AFTER_FIX_RESULTS.json" : "GENIE_TEST_RESULTS.json",
+  );
   const browser = await launchChromium();
   const allTurns: TurnEvidence[] = [];
   if (resume && fs.existsSync(resumeFile)) {
@@ -68,6 +72,7 @@ async function main() {
         startedAtIso,
         finishedAtIso: new Date().toISOString(),
         afterFix,
+        finalRun,
       });
     }
 
