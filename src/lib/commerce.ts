@@ -67,6 +67,15 @@ export interface SearchRestaurantsFilters {
   limit?: number;
 }
 
+/**
+ * Returns true strictly for official seeded catalog IDs (R001..R120+).
+ * Used in JS instead of Prisma `{ NOT: { id: { contains: "_" } } }` because
+ * PostgreSQL LIKE treats '_' as a single-character wildcard.
+ */
+export function isOfficialCatalogRestaurantId(id: string): boolean {
+  return /^R\d+$/.test(id);
+}
+
 export async function searchRestaurants(
   user: User,
   filters: SearchRestaurantsFilters = {},
@@ -155,7 +164,7 @@ export async function searchRestaurants(
   for (const r of restaurants) {
     // Filter eval sessions to official seeded catalog IDs (R001..R120) in JS
     // because PostgreSQL LIKE treats '_' as a single-character wildcard.
-    if (isEvalSession && !/^R\d+$/.test(r.id)) continue;
+    if (isEvalSession && !isOfficialCatalogRestaurantId(r.id)) continue;
     const compatibleDishes = r.dishes.filter((d) => {
       if (!permittedVegTypes.includes(d.vegType)) return false;
       if (user.diet === "jain" && !d.jainFriendly) return false;
