@@ -308,10 +308,11 @@ export function extractStructuredIntent(
   const etaMatch = text.match(/(?:within|under|in|less than|kam)\s+(\d{1,3})\s*(?:min|mins|minutes|मिनट)\b/i);
   const maxEtaMinutes = etaMatch ? Math.min(180, Math.max(5, Number(etaMatch[1]))) : undefined;
 
-  // Budget extraction & strict vs flexible mode (strip IDs first so digits in orderId/dishId never look like ₹ amounts)
+  // Budget extraction & strict vs flexible mode
+  // Strip IDs, delivery durations ("within 30 minutes"), and explicit quantities so they NEVER parse as ₹ amounts!
   const textWithoutIds = unquotedText
     .replace(/\b(?:c[a-z0-9]{18,30}|ord_[a-zA-Z0-9_-]{4,}|TG\d{3,}|R\d{3}|D\d{4})\b/g, " ")
-    // Also strip explicit item quantities like "order 2" or "add 3" so qty never becomes a budget
+    .replace(/\b\d{1,3}\s*(?:min|mins|minutes|hr|hrs|hours|मिनट|घंटे)\b/gi, " ")
     .replace(/\b(?:order|add|want|qty|quantity|make it)\s+(\d{1,2})\b/gi, " ");
   const amount = parseSpokenAmountInr(textWithoutIds);
   const hasStrictWord =

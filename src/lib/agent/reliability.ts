@@ -671,7 +671,15 @@ export function createGroundedResponseStream(
           emitValidatedSegment(controller, pendingSentence);
           pendingSentence = "";
         }
-        const notice = `\n\n⚠️ *Response was interrupted before finishing. Please check your cart or **Your Orders** (/orders) before retrying any order action.*`;
+        // Preserve committed tool outcomes on interrupted streams so users NEVER see
+        // only a generic error when e.g. add_to_cart already succeeded (S7-T3 fix).
+        const committedSummary = toolSummaries.length > 0 ? `${toolSummaries.slice(-3).join("\n\n")}\n\n` : "";
+        const stateNote = [
+          committedOrder ? "An order was placed." : "No order was placed.",
+          committedCartMutation ? "Your cart was updated." : "No cart mutation occurred.",
+          committedProfileChange ? "Your profile preferences were updated." : "No profile change occurred.",
+        ].join(" ");
+        const notice = `${committedSummary}⚠️ *Response was interrupted before finishing. ${stateNote} Please check your cart or **Your Orders** (/orders) before retrying any order action.*`;
         controller.enqueue(encoder.encode(`0:${JSON.stringify(notice)}\n`));
         controller.enqueue(
           encoder.encode(

@@ -1,0 +1,8 @@
+*.zip
+reports/
+playwright-report/
+test-results/
+GENIE_*.md
+GENIE_*.json
+GENIE_*.csv
+eval-results.*.json

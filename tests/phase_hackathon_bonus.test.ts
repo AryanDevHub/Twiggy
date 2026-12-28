@@ -141,7 +141,7 @@ async function run() {
     "utf8",
   );
   assert.match(chatSource, /maxSteps:\s*6/);
-  assert.match(chatSource, /AbortSignal\.timeout\(45_000\)/);
+  assert.match(chatSource, /AbortSignal\.timeout\(25_000\)/);
   assert.match(chatSource, /toolCache/);
   assert.match(chatSource, /topSafeDishes/);
   assert.match(chatSource, /get_contextual_recommendations/);

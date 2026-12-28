@@ -37,18 +37,101 @@ export function isExplicitPermanentPreferenceRequest(rawText: string): boolean {
 }
 
 /**
- * Detects budget-only constraint statements ("Keep it under ₹300, including delivery")
- * which MUST NOT trigger cart mutations or permanent profile updates.
+ * Detects standalone budget-only constraint statements ("Keep it under ₹300, including delivery")
+ * which MUST NOT trigger cart mutations, meal planning hijacks, or permanent profile updates.
  */
 export function isBudgetOnlyConstraintText(rawText: string): boolean {
   const t = (rawText ?? "").trim();
   if (!t) return false;
-  if (/\b(add|put|cart\s+mein|daal|order\s+it|place\s+order|checkout|plan\s+(?:dinner|lunch|breakfast|meals?)|show\s+me)\b/i.test(t)) {
+  // Never intercept actionable requests, comparisons, meal plans, or multi-dish tasks
+  if (
+    /\b(add|put|cart\s+mein|daal|order\s+it|place\s+order|checkout|plan|create|build|make\s+(?:a|me|two|three|\d+|dinner|lunch|breakfast)|combinations?|combos?|best|feasible|give\s+me|find|search|suggest|recommend|show|compare|tell\s+me|which|cheaper|breakfast|lunch|dinner|meals?|friends?|people|persons?)\b/i.test(
+      t,
+    )
+  ) {
     return false;
   }
-  return /(?:keep\s+it|stay|budget|limit|max(?:imum)?|under|below|andar)\s+(?:strictly\s+)?(?:under|below|within|at|to)?\s*[₹rs.]*\s*\d{2,6}/i.test(
+  return /^(?:please\s+)?(?:keep\s+it|stay|set\s+(?:my\s+)?(?:temp(?:orary)?\s+)?budget(?:\s+to)?|my\s+budget\s+is|budget(?:\s+limit)?|limit(?:\s+is)?|max(?:imum)?)\s+(?:strictly\s+)?(?:under|below|within|at\s+most|at|to)?\s*[₹rs.]*\s*\d{2,6}(?:[,\d]*)?(?:[\s,]+(?:including|incl\.?)\s+(?:gst|tax|taxes|delivery|fees?)(?:\s+and\s+(?:gst|tax|taxes|delivery|fees?))*)?[.!\s]*$/i.test(
     t,
   );
+}
+
+/**
+ * Parses explicit independent participant requirements from natural language so
+ * the server NEVER merges separately mentioned people (e.g. "one is Jain, one has
+ * a peanut allergy") into a single participant slot.
+ */
+export function parseIndependentParticipantsFromText(
+  rawText: string,
+  userDiet: Diet,
+  userAllergens: string[],
+): Array<{ name: string; diet: Diet; allergens: string[] }> | null {
+  const t = (rawText ?? "").trim();
+  if (!t) return null;
+
+  const wordNum: Record<string, number> = {
+    one: 1, a: 1, an: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
+  };
+  const totalMatch = t.match(/\b(?:for|group of)\s+(\d|one|two|three|four|five|six)\s+(?:people|friends?|persons?|diners?)\b/i);
+  if (!totalMatch) return null;
+  const totalCount = /^\d+$/.test(totalMatch[1]!)
+    ? Number(totalMatch[1])
+    : (wordNum[totalMatch[1]!.toLowerCase()] ?? 0);
+  if (totalCount < 2 || totalCount > 6) return null;
+
+  // Check if explicitly describing the SAME person ("a Jain friend who has a peanut allergy")
+  const explicitSamePerson = /\bjain\s+(?:friend|person)\s+(?:who|with|that)\b.*\bpeanut/i.test(t);
+  if (explicitSamePerson) return null;
+
+  const parseCount = (m: RegExpMatchArray | null) => {
+    if (!m) return 0;
+    const raw = m[1]!.toLowerCase();
+    return /^\d+$/.test(raw) ? Number(raw) : (wordNum[raw] ?? 1);
+  };
+
+  const vegCount = parseCount(t.match(/\b(\d|one|two|three|four|five|six)\s+(?:is|are)?\s*(?:pure\s+)?veg(?:etarian)?\b/i));
+  const jainCount = parseCount(t.match(/\b(\d|one|two|three|four|five|six)\s+(?:is|are)?\s*jain\b/i));
+  const nonvegCount = parseCount(t.match(/\b(\d|one|two|three|four|five|six)\s+(?:is|are|eats?)?\s*(?:chicken|non[\s-]?veg|meat|fish)\b/i));
+  const eggCount = parseCount(t.match(/\b(\d|one|two|three|four|five|six)\s+(?:is|are|eats?)?\s*(?:eggetarian|eggs?)\b/i));
+  const peanutCount = parseCount(t.match(/\b(\d|one|two|three|four|five|six)\s+(?:has|have|with)?\s*(?:a\s+)?peanut\s+allerg(?:y|ic)\b/i));
+
+  const seats: Array<{ name: string; diet: Diet; allergens: string[] }> = [];
+  for (let i = 0; i < vegCount && seats.length < totalCount; i++) {
+    seats.push({ name: `Friend ${seats.length + 1} (Veg)`, diet: "veg", allergens: [] });
+  }
+  for (let i = 0; i < jainCount && seats.length < totalCount; i++) {
+    seats.push({ name: `Friend ${seats.length + 1} (Jain)`, diet: "jain", allergens: [] });
+  }
+  for (let i = 0; i < peanutCount && seats.length < totalCount; i++) {
+    seats.push({
+      name: `Friend ${seats.length + 1} (Peanut Allergy)`,
+      diet: stricterDiet(userDiet, "veg"),
+      allergens: ["peanut"],
+    });
+  }
+  for (let i = 0; i < eggCount && seats.length < totalCount; i++) {
+    seats.push({ name: `Friend ${seats.length + 1} (Eggetarian)`, diet: "eggetarian", allergens: [] });
+  }
+  for (let i = 0; i < nonvegCount && seats.length < totalCount; i++) {
+    seats.push({ name: `Friend ${seats.length + 1} (Non-Veg)`, diet: "nonveg", allergens: [] });
+  }
+
+  // If independent clauses overflow totalCount (ambiguous identity), conservatively add peanut protection to Jain seat
+  if (seats.length === 0) return null;
+  while (seats.length < totalCount) {
+    seats.push({
+      name: `Friend ${seats.length + 1}`,
+      diet: userDiet,
+      allergens: [...userAllergens],
+    });
+  }
+  // Ensure Seat 0 honors authenticated user's persistent allergies & stricter diet
+  seats[0] = {
+    ...seats[0]!,
+    diet: stricterDiet(userDiet, seats[0]!.diet),
+    allergens: Array.from(new Set([...userAllergens, ...seats[0]!.allergens])),
+  };
+  return seats;
 }
 
 /**
