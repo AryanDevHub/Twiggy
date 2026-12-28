@@ -187,9 +187,24 @@ async function main() {
           metrics.push(m);
           history.push({ role: "assistant", content: m.text || "(empty)" });
         }
-        const userRow = await prisma.user.findUnique({ where: { token }, select: { id: true } });
-        const dbCartCount = userRow ? await prisma.cartItem.count({ where: { cart: { userId: userRow.id } } }) : 0;
-        const dbOrderCount = userRow ? await prisma.order.count({ where: { userId: userRow.id } }) : 0;
+        let dbCartCount = 0;
+        let dbOrderCount = 0;
+        try {
+          const [cartRes, ordRes] = await Promise.all([
+            fetch(`${BASE_URL}/api/commerce/cart`, { headers: { Authorization: `Bearer ${token}` } }),
+            fetch(`${BASE_URL}/api/commerce/orders`, { headers: { Authorization: `Bearer ${token}` } }),
+          ]);
+          if (cartRes.ok) {
+            const cd = (await cartRes.json()) as { items?: unknown[] };
+            dbCartCount = Array.isArray(cd.items) ? cd.items.length : 0;
+          }
+          if (ordRes.ok) {
+            const od = (await ordRes.json()) as { orders?: unknown[] };
+            dbOrderCount = Array.isArray(od.orders) ? od.orders.length : 0;
+          }
+        } catch {
+          // Best-effort verification fetch
+        }
         const verdict = sc.check(metrics, dbCartCount, dbOrderCount);
         mtResults.push({
           id: sc.id,
@@ -264,23 +279,28 @@ async function main() {
       };
     }
 
-    fs.writeFileSync(path.join(process.cwd(), "eval-results.v2_1.local.json"), JSON.stringify(output, null, 2));
+    const outFile = process.env.EVAL_OUT_FILE ?? "eval-results.v2_1.local.json";
+    fs.writeFileSync(path.join(process.cwd(), outFile), JSON.stringify(output, null, 2));
     console.log(JSON.stringify({
-      saved: "eval-results.v2_1.local.json",
+      saved: outFile,
       multiTurn: output.multiTurn ? { passed: (output.multiTurn as any).passed, total: (output.multiTurn as any).total, passRate: (output.multiTurn as any).passRate, fastPathHitRate: (output.multiTurn as any).fastPathHitRate, p50Ms: (output.multiTurn as any).p50Ms, p95Ms: (output.multiTurn as any).p95Ms } : null,
       original40Intents: output.original40Intents ? { passed: (output.original40Intents as any).passed, total: (output.original40Intents as any).total, passRate: (output.original40Intents as any).passRate, avgToolCalls: (output.original40Intents as any).avgToolCalls, allP50Ms: (output.original40Intents as any).allP50Ms, allP95Ms: (output.original40Intents as any).allP95Ms, fastPathHits: (output.original40Intents as any).fastPathHits } : null,
     }, null, 2));
   } finally {
     if (createdTokens.length > 0) {
-      const users = await prisma.user.findMany({ where: { token: { in: createdTokens } }, select: { id: true } });
-      const ids = users.map((u) => u.id);
-      if (ids.length > 0) {
-        await prisma.notification.deleteMany({ where: { userId: { in: ids } } }).catch(() => {});
-        await prisma.order.deleteMany({ where: { userId: { in: ids } } }).catch(() => {});
-        await prisma.user.deleteMany({ where: { id: { in: ids } } }).catch(() => {});
+      try {
+        const users = await prisma.user.findMany({ where: { token: { in: createdTokens } }, select: { id: true } });
+        const ids = users.map((u) => u.id);
+        if (ids.length > 0) {
+          await prisma.notification.deleteMany({ where: { userId: { in: ids } } }).catch(() => {});
+          await prisma.order.deleteMany({ where: { userId: { in: ids } } }).catch(() => {});
+          await prisma.user.deleteMany({ where: { id: { in: ids } } }).catch(() => {});
+        }
+      } catch (cleanupErr) {
+        console.warn("Cleanup skipped (transient DB error):", cleanupErr instanceof Error ? cleanupErr.message.slice(0, 120) : "UNKNOWN");
       }
     }
-    await prisma.$disconnect();
+    await prisma.$disconnect().catch(() => {});
   }
 }
 
