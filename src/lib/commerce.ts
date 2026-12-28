@@ -442,14 +442,11 @@ export async function addToCart(
     : undefined;
 
   // Multi-restaurant carts are allowed by default: only clear existing items
-  // when the caller explicitly passes replaceCart: true.
-  if (
-    input.replaceCart &&
-    existingCart &&
-    existingCart.restaurantId &&
-    existingCart.restaurantId !== dish.restaurantId &&
-    existingCart.items.length > 0
-  ) {
+  // when the caller explicitly passes replaceCart: true. When replaceCart: true,
+  // ALWAYS clear existing items first — even for the same restaurant — so
+  // replacement never silently accumulates duplicate quantities.
+  let clearedCart = false;
+  if (input.replaceCart && existingCart && existingCart.items.length > 0) {
     await prisma.$transaction([
       prisma.cartItem.deleteMany({ where: { cartId: existingCart.id } }),
       prisma.cart.update({
@@ -457,6 +454,7 @@ export async function addToCart(
         data: { restaurantId: dish.restaurantId },
       }),
     ]);
+    clearedCart = true;
   }
 
   const cart =
@@ -476,9 +474,11 @@ export async function addToCart(
     });
   }
 
-  const existingItem = await prisma.cartItem.findUnique({
-    where: { cartId_dishId: { cartId: cart.id, dishId: dish.id } },
-  });
+  const existingItem = clearedCart
+    ? null
+    : await prisma.cartItem.findUnique({
+        where: { cartId_dishId: { cartId: cart.id, dishId: dish.id } },
+      });
 
   if (existingItem) {
     await prisma.cartItem.update({

@@ -49,15 +49,22 @@ test.describe("Group Ordering 3-User Browser E2E", () => {
       await expect(pageB.getByText(code)).toBeVisible();
       await expect(pageC.getByText(code)).toBeVisible();
 
-      // User A adds first available dish via UI button
-      const addButtonsA = pageA.getByRole("button", { name: /add/i });
+      // User A opens first available restaurant menu, then adds first available dish via UI button
+      const viewMenuA = pageA.getByRole("button", { name: /view menu/i }).first();
+      await expect(viewMenuA).toBeVisible();
+      await viewMenuA.click();
+      const addButtonsA = pageA.getByRole("button", { name: /^add$/i });
       await expect(addButtonsA.first()).toBeVisible();
       await addButtonsA.first().click();
 
-      // User B reloads/syncs and sees GroupHostA's item, then adds a veg item
+      // User B reloads/syncs and sees GroupHostA's item, opens a menu, then adds a veg item
       await pageB.reload();
       await expect(pageB.getByText("GroupHostA")).toBeVisible();
-      const addButtonsB = pageB.getByRole("button", { name: /add/i });
+      const viewMenuB = pageB.getByRole("button", { name: /view menu|in group/i }).first();
+      await expect(viewMenuB).toBeVisible();
+      await viewMenuB.click();
+      const addButtonsB = pageB.getByRole("button", { name: /^add$/i });
+      await expect(addButtonsB.first()).toBeVisible();
       await addButtonsB.first().click();
 
       // Host A reloads, sees participants & items, previews, and places group order

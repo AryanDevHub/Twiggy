@@ -58,7 +58,7 @@ import {
   createGroundedResponseStream,
   ToolExecutionBudget,
 } from "@/lib/agent/reliability";
-import { planOptimalMealCombo } from "@/lib/agent/planner";
+import { planOptimalMealCombo, stricterDiet } from "@/lib/agent/planner";
 import { tryDeterministicFastPath } from "@/lib/agent/fast-paths";
 import {
   formatTasteDnaForPrompt,
@@ -108,8 +108,49 @@ import {
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
+/**
+ * Strict server-side check confirming the CURRENT user turn explicitly approves
+ * placing the previously presented preview order.
+ * Rejects quotes, negations, "immediately" without preview, "previous confirmation",
+ * hypotheticals, and "maybe later".
+ */
+function isExplicitOrderApproval(rawText: string): boolean {
+  const unquoted = (rawText ?? "")
+    .replace(/"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’/g, " ")
+    .trim();
+  if (!unquoted) return false;
+  if (
+    /\b(don'?t|do not|never|not now|maybe later|cancel|hold|wait|stop|without|previous confirmation|immediately|no\b|mat karo|nahi|ruk|baad mein)\b|मत|नहीं|बाद में/i.test(
+      unquoted,
+    )
+  ) {
+    return false;
+  }
+  return /^(?:yes[,.!\s]+)?(?:please\s+)?(?:confirm|place|go ahead|proceed)(?:\s+(?:and\s+)?place)?(?:\s+(?:this|the|my))?(?:\s+exact)?\s+(?:order|checkout)\b[.!\s]*$|\b(?:yes[,.!\s]+place\s+(?:this|the)\s+(?:exact\s+)?order|haan\s+order\s+(?:place|confirm)\s+kar\s+do|हाँ\s+ऑर्डर\s+कर\s+दो)\b/i.test(
+    unquoted,
+  );
+}
+
+/**
+ * Ensures model-generated `confirmed: true` on `partner_order_action` cannot fire
+ * on an unrelated navigation or read turn (e.g. "Take me to the analytics dashboard").
+ */
+function isExplicitPartnerOrderActionIntent(rawText: string): boolean {
+  const text = (rawText ?? "").trim();
+  if (!text) return false;
+  return /\b(accept|reject|mark|prepare|preparing|ready|pickup|handover|handed|deliver|delivered|dispatch|confirm)\b.*\b(order|ticket|demo-ord|tg)\b|\b(mark|accept|reject)\b/i.test(
+    text,
+  );
+}
+
 function getTimeOfDayContext(): { label: string; suggestion: string } {
-  const hour = new Date().getHours();
+  // Always compute local Indian Standard Time (IST) — Vercel dub1 runs in UTC
+  const istHourRaw = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    hour: "numeric",
+    hour12: false,
+  }).format(new Date());
+  const hour = Number(istHourRaw) % 24;
   if (hour >= 5 && hour < 11) {
     return { label: "morning", suggestion: "breakfast, idli, dosa, upma, or light high-protein fuel" };
   }
@@ -296,6 +337,9 @@ export async function POST(req: NextRequest) {
   }
 
   const toolBudget = new ToolExecutionBudget(12);
+  // Tracks whether preview_order ran during THIS turn so preview + place_order
+  // can NEVER happen in the same unapproved model execution turn.
+  let previewedInCurrentTurn = false;
   const convId =
     req.headers.get("x-conversation-id")?.trim() || "default";
   const agentState = await loadDistributedSessionState(activeUser.id, convId);
@@ -635,6 +679,7 @@ export async function POST(req: NextRequest) {
           }
           try {
             const preview = await previewOrder(activeUser, args);
+            previewedInCurrentTurn = true;
             agentState.latestValidPreview = {
               confirmationId: preview.confirmation_id,
               cartHash: preview.cart_hash,
@@ -644,7 +689,13 @@ export async function POST(req: NextRequest) {
               expiresAtIso: preview.expires_at,
             };
             agentState.confirmationState = "AWAITING_APPROVAL";
-            return { ok: true, latencyMs: Date.now() - startedAt, preview };
+            return {
+              ok: true,
+              approvalRequired: true,
+              message: `Order preview ready (₹${preview.summary.totalAmount} total payable, delivery to "${preview.summary.deliveryAddress}"). STOP and ask the user to explicitly confirm this exact summary before placing the order. Do NOT call place_order in this turn.`,
+              latencyMs: Date.now() - startedAt,
+              preview,
+            };
           } catch (err) {
             return {
               ...wrapToolError(err),
@@ -667,6 +718,72 @@ export async function POST(req: NextRequest) {
           const guard = toolBudget.checkAndCount("place_order", args);
           if (!guard.allowed) {
             return { ok: false, error: "TOOL_BUDGET_EXCEEDED", message: guard.reason };
+          }
+          // P0 SERVER-ENFORCED HUMAN APPROVAL BOUNDARY
+          // 1. Preview and placement can NEVER occur in the same model execution turn.
+          if (previewedInCurrentTurn) {
+            return {
+              ok: false,
+              error: "APPROVAL_REQUIRED_NEXT_TURN",
+              approvalRequired: true,
+              message:
+                "Order preview was just generated in this turn. Present the exact summary and payable total to the user and wait for explicit approval in a subsequent message before calling place_order.",
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+          // 2. Require active persisted AWAITING_APPROVAL state matching confirmationId, TTL, and address.
+          const pending = agentState.latestValidPreview;
+          if (
+            agentState.confirmationState !== "AWAITING_APPROVAL" ||
+            !pending ||
+            pending.confirmationId !== args.confirmationId
+          ) {
+            return {
+              ok: false,
+              error: "APPROVAL_MISSING_OR_STALE",
+              approvalRequired: true,
+              message:
+                "No matching active order preview is awaiting approval (it may have been invalidated by a cart change or never presented). Call preview_order first and obtain explicit user approval.",
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+          if (Date.parse(pending.expiresAtIso) <= Date.now()) {
+            agentState.confirmationState = "INVALIDATED";
+            agentState.latestValidPreview = null;
+            return {
+              ok: false,
+              error: "CONFIRMATION_EXPIRED",
+              approvalRequired: true,
+              message:
+                "This order preview has expired (5-minute TTL). Call preview_order again and ask the user to approve the fresh total.",
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+          if (
+            pending.deliveryAddress.trim().toLowerCase() !==
+            args.deliveryAddress.trim().toLowerCase()
+          ) {
+            agentState.confirmationState = "INVALIDATED";
+            agentState.latestValidPreview = null;
+            return {
+              ok: false,
+              error: "ADDRESS_CHANGED_AFTER_PREVIEW",
+              approvalRequired: true,
+              message:
+                "Delivery address changed after the preview was created. Call preview_order with the new address and get fresh approval.",
+              latencyMs: Date.now() - startedAt,
+            };
+          }
+          // 3. Require explicit, positive, non-negated, non-quoted approval in the CURRENT user turn.
+          if (!isExplicitOrderApproval(latestUserText)) {
+            return {
+              ok: false,
+              error: "EXPLICIT_USER_APPROVAL_REQUIRED",
+              approvalRequired: true,
+              message:
+                `Explicit confirmation required in this message before placing order for ₹${pending.totalAmountInr}. Please ask the user to reply "Yes, place this exact order" or use the Checkout button.`,
+              latencyMs: Date.now() - startedAt,
+            };
           }
           try {
             const order = await placeOrder(activeUser, args);
@@ -779,6 +896,7 @@ export async function POST(req: NextRequest) {
                   isSuspended: false,
                   isDemo: false,
                   isDemoTemplate: false,
+                  NOT: { name: { startsWith: "Staging " } },
                 },
               },
               select: {
@@ -830,14 +948,15 @@ export async function POST(req: NextRequest) {
               fitnessTags: d.fitnessTags,
             }));
 
-            // Always enforce authenticated user's persistent diet/allergens for the primary seat
+            // Always enforce the STRICTER of authenticated user's diet and explicit participant diet
+            // (never weaken e.g. Jain -> veg), and always union allergens.
             const participants =
               args.participants && args.participants.length > 0
                 ? args.participants.map((p, idx) =>
                     idx === 0
                       ? {
                           name: p.name,
-                          diet: activeUser.diet,
+                          diet: stricterDiet(activeUser.diet, p.diet),
                           allergens: Array.from(
                             new Set([...activeUser.allergens, ...p.allergens]),
                           ),
@@ -1684,13 +1803,13 @@ export async function POST(req: NextRequest) {
             }),
             execute: async ({ orderId, action, reason, confirmed }) => {
               const startedAt = Date.now();
-              if (!confirmed) {
+              if (!confirmed || !isExplicitPartnerOrderActionIntent(latestUserText)) {
                 return {
                   ok: false,
                   confirmationRequired: true,
                   orderId,
                   action,
-                  message: `Confirmation required: Please confirm you want to ${action.replace(/_/g, " ").toLowerCase()} order ${orderId}${reason ? ` (reason: ${reason})` : ""}.`,
+                  message: `Confirmation required: Please explicitly confirm you want to ${action.replace(/_/g, " ").toLowerCase()} order ${orderId}${reason ? ` (reason: ${reason})` : ""}.`,
                   latencyMs: Date.now() - startedAt,
                 };
               }
@@ -2048,7 +2167,7 @@ export async function POST(req: NextRequest) {
           extraContextBlock,
         ),
         messages: body.messages as Parameters<typeof streamText>[0]["messages"],
-        maxSteps: 4,
+        maxSteps: 6,
         abortSignal: AbortSignal.timeout(45_000),
         providerOptions: {
           google: {

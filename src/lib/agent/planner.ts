@@ -126,6 +126,58 @@ function scoreDishForGoal(
   return score;
 }
 
+const DIET_STRICTNESS_RANK: Record<Diet, number> = {
+  jain: 3,
+  veg: 2,
+  eggetarian: 1,
+  nonveg: 0,
+};
+
+/**
+ * Returns the stricter of two diets (jain > veg > eggetarian > nonveg) so
+ * merging an authenticated user's diet with an explicit participant diet can
+ * NEVER silently weaken a stricter requirement (e.g., jain -> veg).
+ */
+export function stricterDiet(a: Diet, b: Diet): Diet {
+  return DIET_STRICTNESS_RANK[a] >= DIET_STRICTNESS_RANK[b] ? a : b;
+}
+
+/**
+ * Independent post-solver invariant validator. Guarantees a plan can NEVER be
+ * returned as FEASIBLE or PROVEN_OPTIMAL if any selected dish violates open,
+ * availability, diet, allergen, ETA, or strict-budget constraints.
+ */
+export function validateMealPlanInvariants(
+  selections: PlannedSelection[],
+  participants: PlanParticipant[],
+  budgetInr: number,
+  maxEtaMinutes?: number,
+  discountInr = 0,
+): { valid: boolean; violations: string[] } {
+  const violations: string[] = [];
+  if (selections.length !== participants.length) {
+    violations.push(`ASSIGNMENT_COUNT_MISMATCH: expected ${participants.length}, got ${selections.length}`);
+  }
+  for (let i = 0; i < Math.min(selections.length, participants.length); i++) {
+    const sel = selections[i]!;
+    const p = participants[i]!;
+    if (!sel.dish.isOpen) violations.push(`CLOSED_RESTAURANT: ${sel.dish.id} (${sel.dish.restaurantId})`);
+    if (!sel.dish.isAvailable) violations.push(`UNAVAILABLE_DISH: ${sel.dish.id}`);
+    const check = validateDishForUser(sel.dish, { diet: p.diet, allergens: p.allergens });
+    if (!check.allowed) {
+      violations.push(`POLICY_VIOLATION: ${p.name} -> ${sel.dish.id} (${check.code}: ${check.reason})`);
+    }
+    if (maxEtaMinutes !== undefined && sel.dish.etaMinutes > maxEtaMinutes) {
+      violations.push(`ETA_EXCEEDED: ${sel.dish.id} (${sel.dish.etaMinutes}m > ${maxEtaMinutes}m)`);
+    }
+  }
+  const totals = computeExactPayable(selections.map((s) => s.dish), discountInr);
+  if (totals.payableTotalInr > budgetInr) {
+    violations.push(`BUDGET_EXCEEDED: ₹${totals.payableTotalInr} > ₹${budgetInr}`);
+  }
+  return { valid: violations.length === 0, violations };
+}
+
 /**
  * Deterministic bounded meal-combination optimizer supporting:
  * - Maximum total payable budget (INCLUDING exact 5% GST + ₹30/kitchen delivery)
@@ -398,6 +450,36 @@ export function planOptimalMealCombo(input: {
       proteinOriented: Boolean(est.proteinNote),
     };
   });
+
+  const invariantCheck = validateMealPlanInvariants(
+    selections,
+    input.participants,
+    input.budgetInr,
+    input.maxEtaMinutes,
+    discountInr,
+  );
+  if (!invariantCheck.valid) {
+    return {
+      status: "INFEASIBLE",
+      feasible: false,
+      selections: [],
+      uniqueRestaurants: [],
+      subtotalInr: 0,
+      taxInr: 0,
+      deliveryFeeInr: 0,
+      discountInr: 0,
+      payableTotalInr: 0,
+      maxEtaMinutes: 0,
+      budgetInr: input.budgetInr,
+      blockingConstraints: ["DIET", "ALLERGEN"],
+      explanation: `Plan rejected by post-solver safety invariant validator: ${invariantCheck.violations.join("; ")}`,
+      relaxableSoftPreferences: [],
+      disclaimer,
+      nodesVisited: visited,
+      optimizerMs: Date.now() - optStart,
+      isEstimatedQuote: true,
+    };
+  }
 
   const status: OptimizerStatus =
     !searchTruncated && !candidatesTruncated ? "PROVEN_OPTIMAL" : "FEASIBLE";

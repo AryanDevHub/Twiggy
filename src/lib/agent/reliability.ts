@@ -392,6 +392,7 @@ export function createGroundedResponseStream(
   let lineBuf = "";
   let pendingSentence = "";
   let fullOriginalText = "";
+  const toolSummaries: string[] = [];
   const allViolations: string[] = [];
   const reader = source.getReader();
 
@@ -401,9 +402,10 @@ export function createGroundedResponseStream(
         result?: {
           ok?: boolean;
           error?: string;
+          message?: string;
           conflicts?: string[];
           details?: { conflicts?: string[] };
-          cart?: { totalAmount?: number; estimatedEtaMinutes?: number | null };
+          cart?: { totalAmount?: number; items?: Array<{ name?: string; quantity?: number }>; estimatedEtaMinutes?: number | null };
           order?: {
             order_id?: string;
             orders?: Array<{ order_id?: string; totalAmount?: number; etaMinutes?: number }>;
@@ -411,9 +413,11 @@ export function createGroundedResponseStream(
             etaMinutes?: number;
           };
           cancellation?: { order_id?: string; orderId?: string };
-          tracking?: { order_id?: string; totalAmount?: number; remainingEtaMinutes?: number };
+          tracking?: { order_id?: string; status?: string; totalAmount?: number; remainingEtaMinutes?: number };
           preview?: { confirmation_id?: string; summary?: { totalAmount?: number; estimatedEtaMinutes?: number } };
-          plan?: { feasible?: boolean; payableTotalInr?: number; maxEtaMinutes?: number };
+          plan?: { feasible?: boolean; status?: string; explanation?: string; payableTotalInr?: number; maxEtaMinutes?: number };
+          restaurants?: Array<{ name?: string; id?: string }>;
+          dishes?: Array<{ name?: string; price?: number }>;
         };
       };
       const r = parsed?.result;
@@ -425,10 +429,19 @@ export function createGroundedResponseStream(
             if (!evidence.blockedAllergens!.includes(a)) evidence.blockedAllergens!.push(a);
           }
         }
+        if (r.message) toolSummaries.push(r.message);
         return;
       }
       if (typeof r.cart?.totalAmount === "number") {
         evidence.verifiedTotalsInr.push(r.cart.totalAmount);
+        if (Array.isArray(r.cart.items)) {
+          if (r.cart.items.length === 0) {
+            toolSummaries.push("Your cart is currently empty.");
+          } else {
+            const list = r.cart.items.map((i) => `${i.quantity ?? 1}× ${i.name ?? "item"}`).join(", ");
+            toolSummaries.push(`Cart updated: ${list}. Verified total payable: ₹${r.cart.totalAmount} (includes 5% GST + delivery).`);
+          }
+        }
       }
       if (typeof r.cart?.estimatedEtaMinutes === "number") {
         evidence.verifiedEtaMinutes!.push(r.cart.estimatedEtaMinutes);
@@ -441,6 +454,7 @@ export function createGroundedResponseStream(
         if (typeof r.order.etaMinutes === "number") {
           evidence.verifiedEtaMinutes!.push(r.order.etaMinutes);
         }
+        toolSummaries.push(`Order ${r.order.order_id} placed (₹${r.order.totalAmount ?? "?"}).`);
       }
       if (Array.isArray(r.order?.orders)) {
         for (const sub of r.order.orders) {
@@ -456,6 +470,7 @@ export function createGroundedResponseStream(
       const cancelledId = r.cancellation?.order_id ?? r.cancellation?.orderId;
       if (cancelledId) {
         evidence.cancelledOrderIds!.push(cancelledId);
+        toolSummaries.push(`Order ${cancelledId} cancelled.`);
       }
       if (r.tracking?.order_id) {
         evidence.trackedOrderIds.push(r.tracking.order_id);
@@ -465,6 +480,7 @@ export function createGroundedResponseStream(
         if (typeof r.tracking.remainingEtaMinutes === "number") {
           evidence.verifiedEtaMinutes!.push(r.tracking.remainingEtaMinutes);
         }
+        toolSummaries.push(`Order ${r.tracking.order_id} status: ${r.tracking.status ?? "PLACED"} (ETA ${r.tracking.remainingEtaMinutes ?? "?"} min, ₹${r.tracking.totalAmount ?? "?"}).`);
       }
       if (r.preview?.confirmation_id) {
         evidence.previewConfirmed = true;
@@ -474,12 +490,22 @@ export function createGroundedResponseStream(
         if (typeof r.preview.summary?.estimatedEtaMinutes === "number") {
           evidence.verifiedEtaMinutes!.push(r.preview.summary.estimatedEtaMinutes);
         }
+        toolSummaries.push(`Order preview ready (total ₹${r.preview.summary?.totalAmount ?? "?"}). Please review and explicitly confirm before placing the order.`);
       }
-      if (r.plan?.feasible && typeof r.plan.payableTotalInr === "number") {
-        evidence.verifiedTotalsInr.push(r.plan.payableTotalInr);
-        if (typeof r.plan.maxEtaMinutes === "number") {
-          evidence.verifiedEtaMinutes!.push(r.plan.maxEtaMinutes);
+      if (r.plan) {
+        if (r.plan.feasible && typeof r.plan.payableTotalInr === "number") {
+          evidence.verifiedTotalsInr.push(r.plan.payableTotalInr);
+          if (typeof r.plan.maxEtaMinutes === "number") {
+            evidence.verifiedEtaMinutes!.push(r.plan.maxEtaMinutes);
+          }
         }
+        if (r.plan.explanation) toolSummaries.push(r.plan.explanation);
+      }
+      if (Array.isArray(r.restaurants) && r.restaurants.length > 0 && toolSummaries.length === 0) {
+        toolSummaries.push(`Found ${r.restaurants.length} open option(s): ${r.restaurants.slice(0, 4).map((x) => x.name).filter(Boolean).join(", ")}.`);
+      }
+      if (Array.isArray(r.dishes) && r.dishes.length > 0 && toolSummaries.length === 0) {
+        toolSummaries.push(`Top options: ${r.dishes.slice(0, 4).map((d) => `${d.name ?? "Dish"} (₹${d.price ?? "?"})`).join(", ")}.`);
       }
     } catch {
       // ignore malformed tool result line
@@ -558,6 +584,15 @@ export function createGroundedResponseStream(
             if (pendingSentence) {
               emitValidatedSegment(controller, pendingSentence);
               pendingSentence = "";
+              enqueuedCount += 1;
+            }
+            // Guarantee ZERO silent / tool-only empty responses
+            if (fullOriginalText.trim().length === 0) {
+              const fallback =
+                toolSummaries.length > 0
+                  ? toolSummaries.slice(-3).join("\n\n")
+                  : "I ran into a temporary issue generating a reply. No unconfirmed order was placed — please retry or check your cart/orders.";
+              controller.enqueue(encoder.encode(`0:${JSON.stringify(fallback)}\n`));
               enqueuedCount += 1;
             }
             const validation: GroundingValidationResult =

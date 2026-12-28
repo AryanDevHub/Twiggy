@@ -391,11 +391,11 @@ export function extractStructuredIntent(
     intentType = "VIEW_CART";
     confidence = 0.95;
   } else if (
-    /\b(total|bill|how much|kitna hua|total batao|calculate total)\b|टोटल बताओ|कुल राशि/i.test(unquotedText) &&
-    !/\b(plan|combo|under\s*(?:₹|rs\.?)?\s*\d+|for\s+\d+|dinner|lunch|breakfast|including\s+tax)\b/i.test(unquotedText)
+    /\b(my cart|cart(?:'s| ka)? total|how much(?: am i paying| is(?: my| the)?(?: cart| bill| order| total)?)?|kitna hua|total batao|calculate(?: my)?(?: cart)? total|(?:show|give)(?: me)?(?: the)?(?:\s+(?:final|full|itemized|total))*\s+bill|pura bill)\b|टोटल बताओ|कुल राशि|कितना हुआ/i.test(unquotedText) &&
+    !/\b(plan|combo|compare|find|suggest|recommend|add|total\s+price|meals?|under\s*(?:₹|rs\.?)?\s*\d+|for\s+\d+|dinner|lunch|breakfast|including\s+tax)\b/i.test(unquotedText)
   ) {
     intentType = "CALCULATE_TOTAL";
-    confidence = 0.9;
+    confidence = 0.92;
   } else if (/\b(track|status|where is|eta|kahan pahucha)\b.*\b(order|delivery|rider)\b|ऑर्डर कहाँ/i.test(unquotedText) || Boolean(orderIdReference && !/cancel/i.test(unquotedText))) {
     intentType = "TRACK_ORDER";
     confidence = orderIdReference ? 0.96 : 0.86;
@@ -419,7 +419,10 @@ export function extractStructuredIntent(
     intentType = "CHANGE_DIETARY_PREFERENCE";
     requestedMutations.push("update_user_preferences");
     confidence = dietaryRestrictions.length > 0 ? 0.88 : 0.6;
-  } else if (/\b(remove|delete|drop|hata|hatao)\b|हटाओ/i.test(unquotedText)) {
+  } else if (
+    /\b(remove|delete|drop|hata|hatao)\b|हटाओ/i.test(unquotedText) &&
+    !/\b(after cooking|from cooking|from the recipe|peanuts?|nuts?|onion|garlic|mushrooms?|cheese|dairy|allergen|oil|spice)\b/i.test(unquotedText)
+  ) {
     intentType = "REMOVE_FROM_CART";
     requestedMutations.push("remove_from_cart");
     confidence = dishReferences.length > 0 || ordinalReference || relativeReference === "that_one" ? 0.86 : 0.55;
