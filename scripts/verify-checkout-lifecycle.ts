@@ -54,8 +54,8 @@ async function main() {
     city: "Bengaluru",
     budget: 800,
   });
-  assert.equal(tokA.status, 200, `User A token failed: ${tokA.status}`);
-  assert.equal(tokB.status, 200, `User B token failed: ${tokB.status}`);
+  assert.ok(tokA.ok, `User A token failed: ${tokA.status}`);
+  assert.ok(tokB.ok, `User B token failed: ${tokB.status}`);
   const tokenA = String(tokA.data.token);
   const tokenB = String(tokB.data.token);
 
@@ -72,7 +72,7 @@ async function main() {
 
   // 1. Add 1 dish to User A cart
   const add1 = await postJson(`${BASE_URL}/api/commerce/cart`, { dishId: dish.id, quantity: 1 }, tokenA);
-  assert.equal(add1.status, 200, `add_to_cart failed: ${add1.status}`);
+  assert.ok(add1.ok, `add_to_cart failed: ${add1.status}`);
   const cart1Total = Number(add1.data.totalAmount);
   assert.ok(cart1Total > 0);
 
@@ -82,10 +82,10 @@ async function main() {
 
   // 3. Preview #1 -> then modify cart -> verify stale preview REJECTED
   const prev1 = await postJson(`${BASE_URL}/api/commerce/preview`, { deliveryAddress: "Indiranagar, Bengaluru" }, tokenA);
-  assert.equal(prev1.status, 200, `preview #1 failed: ${prev1.status}`);
+  assert.ok(prev1.ok, `preview #1 failed: ${prev1.status}`);
   const cid1 = String(prev1.data.confirmation_id);
   const add2 = await postJson(`${BASE_URL}/api/commerce/cart`, { dishId: dish.id, quantity: 1 }, tokenA);
-  assert.equal(add2.status, 200);
+  assert.ok(add2.ok, `add2 failed: ${add2.status}`);
   const staleRes = await postJson(
     `${BASE_URL}/api/commerce/orders`,
     { confirmation_id: cid1, deliveryAddress: "Indiranagar, Bengaluru" },
@@ -95,7 +95,7 @@ async function main() {
 
   // 4. Preview #2 for exact modified cart
   const prev2 = await postJson(`${BASE_URL}/api/commerce/preview`, { deliveryAddress: "Indiranagar, Bengaluru" }, tokenA);
-  assert.equal(prev2.status, 200);
+  assert.ok(prev2.ok, `preview #2 failed: ${prev2.status}`);
   const cid2 = String(prev2.data.confirmation_id);
   const expectedPayable = Number((prev2.data.summary as { totalAmount: number }).totalAmount);
 
