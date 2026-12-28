@@ -1,4 +1,5 @@
 import type { OrderRecord } from "@/types/twiggy";
+import { buildAuthoritativeNutritionRecord } from "./nutrition";
 
 export type FuelMode = "pre_workout" | "post_workout" | "running" | "yoga_rest";
 export type MoodMode =
@@ -79,67 +80,20 @@ export function estimateDishNutrition(dish: {
   price?: number;
   fitnessTags?: string[];
 }): EstimatedNutrition {
-  const n = dish.name.toLowerCase();
-  let minKcal = 320;
-  let maxKcal = 460;
-  let proteinNote: string | null = null;
-
-  if (/biryani/.test(n)) {
-    minKcal = 560;
-    maxKcal = 760;
-    if (/chicken|mutton|egg|paneer/.test(n)) proteinNote = "protein-oriented";
-  } else if (/salad|sprouts|quinoa/.test(n)) {
-    minKcal = 180;
-    maxKcal = 290;
-    if (/paneer|chicken|sprouts|quinoa/.test(n)) proteinNote = "protein-oriented";
-  } else if (/idli|upma|khichdi|poha/.test(n)) {
-    minKcal = 220;
-    maxKcal = 340;
-  } else if (/dosa|vada|paratha|bhature|chole/.test(n)) {
-    minKcal = 340;
-    maxKcal = 520;
-  } else if (/tikka|tandoori|grilled|kebab|roll/.test(n)) {
-    minKcal = 320;
-    maxKcal = 470;
-    proteinNote = "protein-oriented";
-  } else if (/paneer|chicken|mutton|fish|prawn|crab|rogan|egg|dal/.test(n)) {
-    minKcal = 360;
-    maxKcal = 540;
-    proteinNote = "protein-oriented";
-  } else if (/brownie|gulab|rasmalai|custard|chikki|dessert/.test(n)) {
-    minKcal = 260;
-    maxKcal = 420;
-  } else if (/noodle|fried rice|manchurian/.test(n)) {
-    minKcal = 400;
-    maxKcal = 580;
-  } else if (/pani puri|bhel|chaat|vada pav|dabeli|pav bhaji/.test(n)) {
-    minKcal = 260;
-    maxKcal = 440;
-  } else if (/thali/.test(n)) {
-    minKcal = 520;
-    maxKcal = 720;
-    proteinNote = "balanced plate";
-  }
-
-  // Adjust slightly for portion keywords
-  if (/\(large\)|\(combo\)/i.test(dish.name)) {
-    minKcal = Math.round(minKcal * 1.18);
-    maxKcal = Math.round(maxKcal * 1.22);
-  }
-
-  if (
-    !proteinNote &&
-    (dish.fitnessTags ?? []).includes("high_protein")
-  ) {
-    proteinNote = "protein-oriented";
-  }
+  const rec = buildAuthoritativeNutritionRecord(dish);
+  const proteinNote =
+    rec.proteinGramsMax >= 20 || (dish.fitnessTags ?? []).includes("high_protein")
+      ? "protein-oriented"
+      : /thali/i.test(dish.name)
+        ? "balanced plate"
+        : null;
 
   return {
-    minKcal,
-    maxKcal,
-    kcalLabel: `~${minKcal}–${maxKcal} kcal est.`,
+    minKcal: rec.kcalMin,
+    maxKcal: rec.kcalMax,
+    kcalLabel: rec.kcalLabel,
     proteinNote,
-    disclaimer: "Illustrative estimate only (not verified restaurant nutrition).",
+    disclaimer: rec.disclaimer,
   };
 }
 
@@ -605,6 +559,9 @@ export interface EstimatedMacroRange {
   carbsGramsMax: number;
   fatGramsMin: number;
   fatGramsMax: number;
+  fiberGramsMin?: number | null;
+  fiberGramsMax?: number | null;
+  servingSize?: string;
   source: "heuristic_estimate";
   disclaimer: string;
 }
@@ -615,43 +572,21 @@ export function estimateMacroRanges(dish: {
   price?: number;
   fitnessTags?: string[];
 }): EstimatedMacroRange {
-  const kcal = estimateDishNutrition(dish);
-  const n = dish.name.toLowerCase();
-
-  let proteinRatio: [number, number] = [0.1, 0.16];
-  let carbsRatio: [number, number] = [0.46, 0.58];
-  let fatRatio: [number, number] = [0.26, 0.36];
-
-  if (/tikka|tandoori|grilled|kebab|chicken|egg|fish|prawn/.test(n)) {
-    proteinRatio = [0.24, 0.34];
-    carbsRatio = [0.26, 0.4];
-    fatRatio = [0.28, 0.38];
-  } else if (/paneer|sprouts|dal|chole|rajma/.test(n)) {
-    proteinRatio = [0.16, 0.24];
-    carbsRatio = [0.38, 0.52];
-    fatRatio = [0.28, 0.4];
-  } else if (/salad/.test(n)) {
-    proteinRatio = [0.14, 0.22];
-    carbsRatio = [0.4, 0.56];
-    fatRatio = [0.22, 0.34];
-  } else if (/brownie|gulab|rasmalai|dessert|custard|chikki/.test(n)) {
-    proteinRatio = [0.05, 0.09];
-    carbsRatio = [0.56, 0.68];
-    fatRatio = [0.26, 0.36];
-  }
-
+  const rec = buildAuthoritativeNutritionRecord(dish);
   return {
-    kcalMin: kcal.minKcal,
-    kcalMax: kcal.maxKcal,
-    proteinGramsMin: Math.round((kcal.minKcal * proteinRatio[0]) / 4),
-    proteinGramsMax: Math.round((kcal.maxKcal * proteinRatio[1]) / 4),
-    carbsGramsMin: Math.round((kcal.minKcal * carbsRatio[0]) / 4),
-    carbsGramsMax: Math.round((kcal.maxKcal * carbsRatio[1]) / 4),
-    fatGramsMin: Math.round((kcal.minKcal * fatRatio[0]) / 9),
-    fatGramsMax: Math.round((kcal.maxKcal * fatRatio[1]) / 9),
+    kcalMin: rec.kcalMin,
+    kcalMax: rec.kcalMax,
+    proteinGramsMin: rec.proteinGramsMin,
+    proteinGramsMax: rec.proteinGramsMax,
+    carbsGramsMin: rec.carbsGramsMin,
+    carbsGramsMax: rec.carbsGramsMax,
+    fatGramsMin: rec.fatGramsMin,
+    fatGramsMax: rec.fatGramsMax,
+    fiberGramsMin: rec.fiberGramsMin,
+    fiberGramsMax: rec.fiberGramsMax,
+    servingSize: rec.servingSize,
     source: "heuristic_estimate",
-    disclaimer:
-      "Illustrative estimate only — based on dish name heuristics, not verified restaurant nutrition.",
+    disclaimer: rec.disclaimer,
   };
 }
 

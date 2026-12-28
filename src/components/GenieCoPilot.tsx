@@ -36,6 +36,16 @@ import {
 } from "lucide-react";
 import { dispatchVoiceUiAction, type VoiceUiAction } from "@/lib/voice-control";
 import {
+  buildAuthoritativeNutritionRecord,
+  type AuthoritativeNutritionRecord,
+} from "@/lib/nutrition";
+import {
+  createVoiceSubmitGuard,
+  dedupeRepeatedTranscriptPhrases,
+  extractCleanRecognitionTranscripts,
+  shouldSuppressVoiceEcho,
+} from "@/lib/voice-dedupe";
+import {
   VoiceLatencyRecorder,
   extractCompletedSentences,
 } from "@/lib/voice-latency";
@@ -139,13 +149,19 @@ const MOOD_SUB_CHIPS: Array<{ id: MoodMode; label: string; prompt: string }> = [
 
 interface SpeechRecognitionInstance {
   lang: string;
+  continuous?: boolean;
   interimResults: boolean;
   maxAlternatives: number;
   onstart: (() => void) | null;
   onend: (() => void) | null;
   onerror: ((ev: { error: string }) => void) | null;
   onresult:
-    | ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void)
+    | ((ev: {
+        results: ArrayLike<{
+          isFinal?: boolean;
+          0: { transcript: string; confidence?: number };
+        }>;
+      }) => void)
     | null;
   start: () => void;
   stop: () => void;
@@ -161,51 +177,19 @@ function isNutritionQuery(text: string): boolean {
 
 interface MacroChartData {
   title: string;
+  dishId?: string | null;
+  restaurantId?: string | null;
+  restaurantName?: string | null;
+  toolCallId?: string | null;
+  servingSize?: string | null;
   kcalLabel?: string;
   carbs: { w: string; label: string };
   protein: { w: string; label: string };
   fat: { w: string; label: string };
-}
-
-function kcalToMacroGrams(
-  minKcal: number,
-  maxKcal: number,
-  nameHint: string,
-): {
-  carbs: [number, number];
-  protein: [number, number];
-  fat: [number, number];
-} {
-  const n = nameHint.toLowerCase();
-  const isProtein = /(paneer|chicken|egg|tikka|tandoori|dal|protein|fish|prawn)/i.test(
-    n,
-  );
-  const isCarb = /(biryani|rice|noodle|pasta|dosa|paratha|naan|burger|pizza|idli|vada|samosa)/i.test(
-    n,
-  );
-  const isRich = /(butter|makhani|malai|cream|cheese|fried|korma|vada|samosa)/i.test(
-    n,
-  );
-
-  // Macro calorie shares (sum ~ 1.0)
-  const cShare = isCarb ? 0.54 : isProtein ? 0.34 : 0.48;
-  const pShare = isProtein ? 0.34 : 0.18;
-  const fShare = Math.max(0.16, 1 - cShare - pShare + (isRich ? 0.06 : 0));
-
-  return {
-    carbs: [
-      Math.max(4, Math.round((minKcal * cShare) / 4)),
-      Math.max(6, Math.round((maxKcal * cShare) / 4)),
-    ],
-    protein: [
-      Math.max(3, Math.round((minKcal * pShare) / 4)),
-      Math.max(5, Math.round((maxKcal * pShare) / 4)),
-    ],
-    fat: [
-      Math.max(2, Math.round((minKcal * fShare) / 9)),
-      Math.max(4, Math.round((maxKcal * fShare) / 9)),
-    ],
-  };
+  fiberLabel?: string | null;
+  allergens?: string[];
+  sourceLabel?: string;
+  disclaimer?: string;
 }
 
 function buildChartFromGrams(
@@ -214,6 +198,7 @@ function buildChartFromGrams(
   carbs: [number, number],
   protein: [number, number],
   fat: [number, number],
+  meta?: Omit<MacroChartData, "title" | "kcalLabel" | "carbs" | "protein" | "fat">,
 ): MacroChartData {
   const totalMax = Math.max(1, carbs[1] + protein[1] + fat[1]);
   const pct = (val: number) =>
@@ -225,12 +210,47 @@ function buildChartFromGrams(
     carbs: { w: pct(carbs[1]), label: `~${carbs[0]}–${carbs[1]}g` },
     protein: { w: pct(protein[1]), label: `~${protein[0]}–${protein[1]}g` },
     fat: { w: pct(fat[1]), label: `~${fat[0]}–${fat[1]}g` },
+    ...meta,
   };
 }
 
-function deriveMacroChartData(
-  queryText: string,
-  dish?: DishItem,
+/** Single source of truth: convert an AuthoritativeNutritionRecord directly to UI chart data. */
+function nutritionRecordToMacroChartData(
+  rec: AuthoritativeNutritionRecord,
+  toolCallId?: string | null,
+): MacroChartData {
+  const fiberLabel =
+    rec.fiberGramsMin !== null && rec.fiberGramsMax !== null
+      ? `~${rec.fiberGramsMin}–${rec.fiberGramsMax}g`
+      : null;
+  return buildChartFromGrams(
+    `⚡ ${rec.dishName} · Nutrition`,
+    rec.kcalLabel,
+    [rec.carbsGramsMin, rec.carbsGramsMax],
+    [rec.proteinGramsMin, rec.proteinGramsMax],
+    [rec.fatGramsMin, rec.fatGramsMax],
+    {
+      dishId: rec.dishId,
+      restaurantId: rec.restaurantId,
+      restaurantName: rec.restaurantName,
+      toolCallId: toolCallId ?? null,
+      servingSize: rec.servingSize,
+      fiberLabel,
+      allergens: rec.allergens,
+      sourceLabel:
+        rec.source === "catalog_verified"
+          ? "Verified catalog data"
+          : "Illustrative estimate (not lab-verified)",
+      disclaimer: rec.disclaimer,
+    },
+  );
+}
+
+/**
+ * Turn-scoped chart derivation: NEVER falls back to get_menu[0], global visionData
+ * from earlier turns, or unrelated cart items.
+ */
+function deriveTurnBoundMacroChart(
   recipeNutrition?: {
     title: string;
     kcalMin: number;
@@ -238,13 +258,7 @@ function deriveMacroChartData(
     proteinGramsMin: number;
     proteinGramsMax: number;
   },
-  cartItems?: Array<{
-    dishName?: string;
-    name?: string;
-    quantity?: number;
-    vegType?: "veg" | "egg" | "nonveg";
-  }>,
-  visionAnalysis?: {
+  turnVisionAnalysis?: {
     dishName: string;
     estimatedNutrition: {
       kcalMin: number;
@@ -258,75 +272,44 @@ function deriveMacroChartData(
     } | null;
   },
 ): MacroChartData | null {
-  if (visionAnalysis?.estimatedNutrition) {
-    const n = visionAnalysis.estimatedNutrition;
+  if (turnVisionAnalysis?.estimatedNutrition) {
+    const n = turnVisionAnalysis.estimatedNutrition;
     return buildChartFromGrams(
-      `⚡ ${visionAnalysis.dishName} · Nutrition`,
-      `~${n.kcalMin}–${n.kcalMax} kcal`,
+      `⚡ ${turnVisionAnalysis.dishName} · Nutrition`,
+      `~${n.kcalMin}–${n.kcalMax} kcal est.`,
       [n.carbsGramsMin, n.carbsGramsMax],
       [n.proteinGramsMin, n.proteinGramsMax],
       [n.fatGramsMin, n.fatGramsMax],
+      {
+        servingSize: "Estimated from uploaded photo",
+        sourceLabel: "Visual estimate (not lab-verified)",
+        disclaimer: "Illustrative visual estimate only — actual nutrition varies by portion and oil.",
+      },
     );
   }
 
   if (recipeNutrition) {
-    const g = kcalToMacroGrams(
-      recipeNutrition.kcalMin,
-      recipeNutrition.kcalMax,
-      recipeNutrition.title,
-    );
+    const rec = buildAuthoritativeNutritionRecord({
+      name: recipeNutrition.title,
+    });
     return buildChartFromGrams(
       `⚡ ${recipeNutrition.title} · Nutrition`,
-      `~${recipeNutrition.kcalMin}–${recipeNutrition.kcalMax} kcal`,
-      g.carbs,
+      `~${recipeNutrition.kcalMin}–${recipeNutrition.kcalMax} kcal est.`,
+      [rec.carbsGramsMin, rec.carbsGramsMax],
       [recipeNutrition.proteinGramsMin, recipeNutrition.proteinGramsMax],
-      g.fat,
-    );
-  }
-
-  if (dish) {
-    const est = estimateDishNutrition(dish);
-    const g = kcalToMacroGrams(est.minKcal, est.maxKcal, dish.name);
-    return buildChartFromGrams(
-      `⚡ ${dish.name} · Nutrition`,
-      est.kcalLabel,
-      g.carbs,
-      g.protein,
-      g.fat,
-    );
-  }
-
-  if (cartItems && cartItems.length > 0 && /cart|medu|idli|order|meal|dish/i.test(queryText)) {
-    let minKcal = 0;
-    let maxKcal = 0;
-    const names: string[] = [];
-    for (const item of cartItems) {
-      const label = item.dishName || item.name || "Dish";
-      const qty = Math.max(1, item.quantity ?? 1);
-      names.push(label);
-      const est = estimateDishNutrition({
-        name: label,
-        vegType: item.vegType ?? "veg",
-        price: 200,
-        fitnessTags: [],
-      });
-      minKcal += est.minKcal * qty;
-      maxKcal += est.maxKcal * qty;
-    }
-    const g = kcalToMacroGrams(minKcal, maxKcal, names.join(" "));
-    return buildChartFromGrams(
-      `⚡ ${names.slice(0, 2).join(" + ")} · Nutrition`,
-      `~${minKcal}–${maxKcal} kcal`,
-      g.carbs,
-      g.protein,
-      g.fat,
+      [rec.fatGramsMin, rec.fatGramsMax],
+      {
+        servingSize: "1 home-cooked serving (est.)",
+        sourceLabel: "Illustrative estimate (not lab-verified)",
+        disclaimer: rec.disclaimer,
+      },
     );
   }
 
   return null;
 }
 
-/** Motion-animated horizontal macro bar chart rendered when users ask about nutrition. */
+/** Motion-animated horizontal macro bar chart bound to one authoritative nutrition record. */
 function AnimatedMacroChart({ data }: { data: MacroChartData }) {
   const rows = [
     { name: "Carbs", barColor: "bg-[#EA580C]", ...data.carbs },
@@ -336,12 +319,16 @@ function AnimatedMacroChart({ data }: { data: MacroChartData }) {
 
   return (
     <motion.div
+      data-testid="nutrition-card"
+      data-dish-id={data.dishId ?? ""}
+      data-restaurant-id={data.restaurantId ?? ""}
+      data-tool-call-id={data.toolCallId ?? ""}
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.28 }}
       className="rounded-2xl border border-[var(--border-hairline)] bg-[#FAF8F5] p-3.5 shadow-xs"
     >
-      <div className="mb-2 flex items-center justify-between gap-2">
+      <div className="mb-1 flex items-center justify-between gap-2">
         <span className="text-xs font-bold text-[#1C1917]">{data.title}</span>
         {data.kcalLabel && (
           <span className="font-mono text-[10px] font-semibold text-[#EA580C]">
@@ -350,11 +337,18 @@ function AnimatedMacroChart({ data }: { data: MacroChartData }) {
         )}
       </div>
 
+      {(data.restaurantName || data.servingSize) && (
+        <p className="mb-2 text-[10px] text-[#57534E]">
+          {data.restaurantName ? `${data.restaurantName} · ` : ""}
+          {data.servingSize ?? ""}
+        </p>
+      )}
+
       <div className="space-y-2 text-[11px]">
         {rows.map((row, idx) => (
           <div
             key={row.name}
-            className="grid grid-cols-[54px_1fr_62px] items-center gap-2"
+            className="grid grid-cols-[54px_1fr_68px] items-center gap-2"
           >
             <span className="font-medium text-[#57534E]">{row.name}</span>
             <div className="h-2 overflow-hidden rounded-full bg-[#EBE5DC]">
@@ -376,8 +370,24 @@ function AnimatedMacroChart({ data }: { data: MacroChartData }) {
         ))}
       </div>
 
+      {(data.fiberLabel || (data.allergens && data.allergens.length > 0)) && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#57534E]">
+          {data.fiberLabel && (
+            <span>
+              Fiber: <strong className="text-[#1C1917]">{data.fiberLabel}</strong>
+            </span>
+          )}
+          {data.allergens && data.allergens.length > 0 && (
+            <span>
+              Allergens: <strong className="text-[#B91C1C]">{data.allergens.join(", ")}</strong>
+            </span>
+          )}
+        </div>
+      )}
+
       <p className="mt-2 text-[9px] text-[#78716C]">
-        Illustrative nutrition estimate only
+        {data.sourceLabel ?? "Illustrative estimate (not lab-verified)"}
+        {data.disclaimer ? ` — ${data.disclaimer}` : ""}
       </p>
     </motion.div>
   );
@@ -665,6 +675,9 @@ export function GenieCoPilot({
   const seenInvocationsRef = useRef<Set<string>>(new Set());
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const lastSpokenRef = useRef<string | null>(null);
+  const lastSpokenTextRef = useRef<string>("");
+  const lastSpokenEndedAtRef = useRef<number>(0);
+  const voiceSubmitGuardRef = useRef(createVoiceSubmitGuard(4500));
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
@@ -969,6 +982,7 @@ export function GenieCoPilot({
     if (isPlayingQueueRef.current || seq !== speechSeqRef.current) return;
     const nextItem = speechQueueRef.current.shift();
     if (!nextItem) {
+      lastSpokenEndedAtRef.current = Date.now();
       setSpeaking(false);
       setVoiceActivity(null);
       if (!isLoadingRef.current) {
@@ -977,6 +991,7 @@ export function GenieCoPilot({
       return;
     }
 
+    lastSpokenTextRef.current = `${lastSpokenTextRef.current} ${nextItem.text}`.slice(-600);
     isPlayingQueueRef.current = true;
     setVoiceActivity("Speaking…");
 
@@ -1421,7 +1436,9 @@ export function GenieCoPilot({
 
     const rec = new Ctor();
     let gotTranscript = false;
+    let consumedFinalCount = 0;
     let latestInterim = "";
+    rec.continuous = false;
     rec.lang =
       effectiveLang === "hi"
         ? "hi-IN"
@@ -1430,6 +1447,48 @@ export function GenieCoPilot({
           : "en-US";
     rec.interimResults = true;
     rec.maxAlternatives = 1;
+
+    const submitVoiceOnce = (rawCandidate: string, minConfidence: number | null) => {
+      if (gotTranscript) return;
+      const cleaned = dedupeRepeatedTranscriptPhrases(rawCandidate);
+      if (cleaned.length < 2) return;
+      if (
+        shouldSuppressVoiceEcho(
+          cleaned,
+          lastSpokenTextRef.current,
+          speakingRef.current || isPlayingQueueRef.current,
+          lastSpokenEndedAtRef.current,
+          Date.now(),
+        )
+      ) {
+        setCaption("Ignored echo from Genie speaker output.");
+        return;
+      }
+      if (!voiceSubmitGuardRef.current.shouldSubmit(cleaned, Date.now())) {
+        return;
+      }
+      gotTranscript = true;
+      if (silenceEndpointTimerRef.current !== null) {
+        window.clearTimeout(silenceEndpointTimerRef.current);
+        silenceEndpointTimerRef.current = null;
+      }
+      // Low-confidence transcripts go to the editable composer instead of auto-executing consequential actions
+      if (minConfidence !== null && minConfidence < 0.62) {
+        setCaption(`Low confidence — please review: "${cleaned}"`);
+        handleInputChange({
+          target: { value: cleaned },
+        } as unknown as React.ChangeEvent<HTMLInputElement>);
+        return;
+      }
+      const now = performance.now();
+      latencyRecorderRef.current.mark(turnId, {
+        speechEndAt: now,
+        finalTranscriptAt: now,
+        aiRequestStartAt: now,
+      });
+      setCaption(`"${cleaned}"`);
+      void append({ role: "user", content: cleaned });
+    };
 
     rec.onstart = () => {
       setListening(true);
@@ -1448,16 +1507,7 @@ export function GenieCoPilot({
       }
       setListening(false);
       if (!gotTranscript && latestInterim.trim().length >= 2) {
-        gotTranscript = true;
-        const cleanTranscript = latestInterim.trim();
-        const now = performance.now();
-        latencyRecorderRef.current.mark(turnId, {
-          speechEndAt: now,
-          finalTranscriptAt: now,
-          aiRequestStartAt: now,
-        });
-        setCaption(`"${cleanTranscript}"`);
-        void append({ role: "user", content: cleanTranscript });
+        submitVoiceOnce(latestInterim, null);
         return;
       }
       if (
@@ -1488,23 +1538,14 @@ export function GenieCoPilot({
       }
     };
     rec.onresult = (ev) => {
-      const results = ev.results as unknown as ArrayLike<{
-        isFinal?: boolean;
-        0: { transcript: string };
-      }>;
-      let interim = "";
-      let finalText = "";
-      for (let i = 0; i < results.length; i += 1) {
-        const res = results[i];
-        const text = res?.[0]?.transcript ?? "";
-        if (res?.isFinal) {
-          finalText += text;
-        } else {
-          interim += text;
-        }
-      }
-      if (interim.trim()) {
-        latestInterim = interim.trim();
+      if (gotTranscript) return;
+      const parsed = extractCleanRecognitionTranscripts(
+        ev.results,
+        consumedFinalCount,
+      );
+      consumedFinalCount = parsed.newFinalCount;
+      if (parsed.interim) {
+        latestInterim = parsed.interim;
         setCaption(`"${latestInterim}…"`);
         if (silenceEndpointTimerRef.current !== null) {
           window.clearTimeout(silenceEndpointTimerRef.current);
@@ -1523,28 +1564,19 @@ export function GenieCoPilot({
           }, 750);
         }
       }
-      const transcript = finalText.trim();
-      if (transcript) {
-        gotTranscript = true;
-        if (silenceEndpointTimerRef.current !== null) {
-          window.clearTimeout(silenceEndpointTimerRef.current);
-          silenceEndpointTimerRef.current = null;
+      if (parsed.finalText) {
+        try {
+          rec.stop();
+        } catch {
+          // Ignore if already stopped
         }
-        const now = performance.now();
-        latencyRecorderRef.current.mark(turnId, {
-          speechEndAt: now,
-          finalTranscriptAt: now,
-          aiRequestStartAt: now,
-        });
-        setCaption(`"${transcript}"`);
-        rec.stop();
-        void append({ role: "user", content: transcript });
+        submitVoiceOnce(parsed.finalText, parsed.minConfidence);
       }
     };
 
     recognitionRef.current = rec;
     rec.start();
-  }, [append, effectiveLang, scheduleContinuousListen, stop, stopSpeech]);
+  }, [append, effectiveLang, handleInputChange, scheduleContinuousListen, stop, stopSpeech]);
 
   useEffect(() => {
     startVoiceMicRef.current = startVoiceMic;
@@ -1635,6 +1667,8 @@ export function GenieCoPilot({
     return (
       <button
         type="button"
+        data-testid="chat-add-btn"
+        data-dish-id={dishId}
         disabled={busyDishId === dishId}
         onClick={() => void onAddToCart(dishId)}
         className={`shrink-0 rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition active:scale-95 disabled:opacity-60 ${
@@ -2143,11 +2177,12 @@ export function GenieCoPilot({
                     const wantsNutritionChart =
                       msg.role !== "user" && isNutritionQuery(prevUserMsg);
 
-                    // Extract dish, recipe, or cart nutrition from tool invocations if present
-                    let chartDish: DishItem | undefined;
-                    let chartCartItems:
-                      | Array<{ dishName?: string; name?: string; quantity?: number }>
-                      | undefined;
+                    // Authoritative, turn-scoped nutrition extraction ONLY from:
+                    // 1) `get_dish_nutrition` tool result (`ok: true`, exact dishId)
+                    // 2) `generate_recipe` belonging to THIS message
+                    // 3) `turnAttachment` photo analysis belonging to THIS message
+                    // NEVER falls back to `get_menu[0]`, global `visionData`, or stale `cart.items`!
+                    let toolNutritionData: MacroChartData | null = null;
                     let chartRecipe:
                       | {
                           title: string;
@@ -2158,39 +2193,23 @@ export function GenieCoPilot({
                         }
                       | undefined;
 
-                    if (wantsNutritionChart && msg.toolInvocations) {
+                    if (msg.toolInvocations) {
                       for (const inv of msg.toolInvocations) {
                         if (inv.state !== "result") continue;
                         const r = (inv.result ?? {}) as Record<string, unknown>;
                         if (
-                          inv.toolName === "view_cart" &&
-                          Array.isArray(r.items) &&
-                          r.items.length > 0
+                          inv.toolName === "get_dish_nutrition" &&
+                          r.ok === true &&
+                          r.nutrition &&
+                          typeof r.nutrition === "object"
                         ) {
-                          chartCartItems = r.items as Array<{
-                            dishName?: string;
-                            name?: string;
-                            quantity?: number;
-                          }>;
-                        }
-                        if (
-                          inv.toolName === "get_menu" &&
-                          Array.isArray(r.dishes) &&
-                          r.dishes.length > 0 &&
-                          !chartDish
-                        ) {
-                          const ranked = rankDishesForContext(
-                            r.dishes as DishItem[],
-                            {
-                              budget: cart?.budget?.userBudget,
-                              context: companionContext,
-                              tastePreferences: tastePrefs,
-                              personalizationEnabled: personalizationOn,
-                            },
+                          toolNutritionData = nutritionRecordToMacroChartData(
+                            r.nutrition as AuthoritativeNutritionRecord,
+                            inv.toolCallId,
                           );
-                          chartDish = ranked[0]?.dish;
                         }
                         if (
+                          wantsNutritionChart &&
                           inv.toolName === "generate_recipe" &&
                           r.recipe &&
                           typeof r.recipe === "object"
@@ -2214,15 +2233,14 @@ export function GenieCoPilot({
                       }
                     }
 
-                    const macroData = wantsNutritionChart
-                      ? deriveMacroChartData(
-                          `${prevUserMsg} ${msg.content ?? ""}`,
-                          chartDish,
-                          chartRecipe,
-                          chartCartItems ?? cart?.items,
-                          turnAttachment?.visionData?.analysis ?? visionData?.analysis,
-                        )
-                      : null;
+                    const macroData =
+                      toolNutritionData ??
+                      (wantsNutritionChart
+                        ? deriveTurnBoundMacroChart(
+                            chartRecipe,
+                            turnAttachment?.visionData?.analysis,
+                          )
+                        : null);
 
                     return (
                     <div
@@ -2347,18 +2365,17 @@ export function GenieCoPilot({
                         </div>
                       )}
 
-                      {/* 9-Step Order Execution Timeline (strictly derived from real tool invocations) */}
+                      {/* 9-Step Order Execution Timeline — ONLY for actual ordering/cart/checkout/tracking actions */}
                       {!isPartnerRoute &&
+                        !wantsNutritionChart &&
                         msg.toolInvocations &&
                         msg.toolInvocations.some((inv) =>
                           [
-                            "search_restaurants",
-                            "get_menu",
                             "add_to_cart",
-                            "view_cart",
                             "preview_order",
                             "place_order",
                             "track_order",
+                            "cancel_order",
                           ].includes(inv.toolName),
                         ) && (() => {
                           const invs = msg.toolInvocations ?? [];
@@ -2569,8 +2586,9 @@ export function GenieCoPilot({
                                 </div>
                               )}
 
-                            {/* Rich Inline Dish Cards (ranked deterministically with real explanations) */}
+                            {/* Rich Inline Dish Cards — hidden on nutrition-only turns so internal get_menu calls never dump unrelated cards */}
                             {inv.toolName === "get_menu" &&
+                              !wantsNutritionChart &&
                               Array.isArray(res.dishes) &&
                               res.dishes.length > 0 && (
                                 <div className="space-y-2">
@@ -2589,6 +2607,9 @@ export function GenieCoPilot({
                                       return (
                                         <div
                                           key={dish.id}
+                                          data-testid="menu-dish-card"
+                                          data-dish-id={dish.id}
+                                          data-restaurant-id={dish.restaurantId ?? ""}
                                           className={`flex items-center gap-2.5 rounded-2xl border bg-white p-2.5 shadow-[var(--shadow-card)] ${
                                             withinKcal
                                               ? "border-[#15803D]/35"
@@ -2862,30 +2883,50 @@ export function GenieCoPilot({
                                 const cmp = res.comparison as {
                                   dishA: {
                                     dishId: string;
+                                    restaurantId?: string;
                                     name: string;
                                     restaurantName: string;
                                     price: number;
                                     etaMinutes: number;
                                     rating: number;
+                                    allergens?: string[];
+                                    nutrition?: AuthoritativeNutritionRecord;
                                     estimate: {
                                       kcalMin: number;
                                       kcalMax: number;
                                       proteinGramsMin: number;
                                       proteinGramsMax: number;
+                                      carbsGramsMin?: number;
+                                      carbsGramsMax?: number;
+                                      fatGramsMin?: number;
+                                      fatGramsMax?: number;
+                                      fiberGramsMin?: number | null;
+                                      fiberGramsMax?: number | null;
+                                      servingSize?: string;
                                     };
                                   };
                                   dishB: {
                                     dishId: string;
+                                    restaurantId?: string;
                                     name: string;
                                     restaurantName: string;
                                     price: number;
                                     etaMinutes: number;
                                     rating: number;
+                                    allergens?: string[];
+                                    nutrition?: AuthoritativeNutritionRecord;
                                     estimate: {
                                       kcalMin: number;
                                       kcalMax: number;
                                       proteinGramsMin: number;
                                       proteinGramsMax: number;
+                                      carbsGramsMin?: number;
+                                      carbsGramsMax?: number;
+                                      fatGramsMin?: number;
+                                      fatGramsMax?: number;
+                                      fiberGramsMin?: number | null;
+                                      fiberGramsMax?: number | null;
+                                      servingSize?: string;
                                     };
                                   };
                                   summary: {
@@ -2896,14 +2937,23 @@ export function GenieCoPilot({
                                   };
                                 };
                                 return (
-                                  <div className="space-y-2 rounded-2xl border border-[#EA580C]/20 bg-[#FFFBF7] p-3 text-[11px]">
+                                  <div
+                                    data-testid="compare-dishes-card"
+                                    data-tool-call-id={inv.toolCallId}
+                                    className="space-y-2 rounded-2xl border border-[#EA580C]/20 bg-[#FFFBF7] p-3 text-[11px]"
+                                  >
                                     <p className="font-bold text-[#1C1917]">
                                       Side-by-Side Dish Comparison
                                     </p>
                                     <div className="grid grid-cols-2 gap-2">
-                                      {[cmp.dishA, cmp.dishB].map((d) => (
+                                      {[cmp.dishA, cmp.dishB].map((d) => {
+                                        const n = d.nutrition ?? d.estimate;
+                                        return (
                                         <div
                                           key={d.dishId}
+                                          data-testid="compare-dish-item"
+                                          data-dish-id={d.dishId}
+                                          data-restaurant-id={d.restaurantId ?? ""}
                                           className="flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] bg-white p-2.5"
                                         >
                                           <div>
@@ -2917,15 +2967,23 @@ export function GenieCoPilot({
                                               ₹{d.price} · {d.etaMinutes}m · ★{d.rating.toFixed(1)}
                                             </p>
                                             <p className="mt-0.5 text-[10px] text-[#57534E]">
-                                              ~{d.estimate.kcalMin}–{d.estimate.kcalMax} kcal · {d.estimate.proteinGramsMin}–{d.estimate.proteinGramsMax}g protein
+                                              ~{n.kcalMin}–{n.kcalMax} kcal · P {n.proteinGramsMin}–{n.proteinGramsMax}g
+                                              {typeof n.carbsGramsMin === "number" ? ` · C ${n.carbsGramsMin}–${n.carbsGramsMax}g` : ""}
+                                              {typeof n.fatGramsMin === "number" ? ` · F ${n.fatGramsMin}–${n.fatGramsMax}g` : ""}
                                             </p>
+                                            {d.nutrition?.servingSize && (
+                                              <p className="mt-0.5 text-[9px] text-[#78716C]">
+                                                {d.nutrition.servingSize}
+                                              </p>
+                                            )}
                                           </div>
                                           {renderChatQtyControl(d.dishId, {
                                             fullWidth: true,
                                             variant: "outline",
                                           })}
                                         </div>
-                                      ))}
+                                        );
+                                      })}
                                     </div>
                                     <p className="text-[10px] text-[#57534E]">
                                       Lower kcal: <strong>{cmp.summary.lowerEstimatedCalories}</strong> · Higher protein: <strong>{cmp.summary.higherEstimatedProtein}</strong> · Better price: <strong>{cmp.summary.lowerPrice}</strong>

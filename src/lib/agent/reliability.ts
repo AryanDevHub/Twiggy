@@ -431,6 +431,25 @@ export function createGroundedResponseStream(
           };
           restaurants?: Array<{ name?: string; id?: string }>;
           dishes?: Array<{ name?: string; price?: number }>;
+          nutrition?: {
+            dishName?: string;
+            restaurantName?: string | null;
+            servingSize?: string;
+            kcalLabel?: string;
+            proteinGramsMin?: number;
+            proteinGramsMax?: number;
+            carbsGramsMin?: number;
+            carbsGramsMax?: number;
+            fatGramsMin?: number;
+            fatGramsMax?: number;
+            fiberGramsMin?: number | null;
+            fiberGramsMax?: number | null;
+            disclaimer?: string;
+          };
+          comparison?: {
+            dishA?: { name?: string; estimate?: { kcalMin?: number; kcalMax?: number; proteinGramsMin?: number; proteinGramsMax?: number } };
+            dishB?: { name?: string; estimate?: { kcalMin?: number; kcalMax?: number; proteinGramsMin?: number; proteinGramsMax?: number } };
+          };
         };
       };
       const toolName = parsed?.toolCallId ? toolCallNamesById.get(parsed.toolCallId) : undefined;
@@ -535,6 +554,23 @@ export function createGroundedResponseStream(
               : "";
           toolSummaries.push(assignments ? `${r.plan.explanation}\n${assignments}` : r.plan.explanation);
         }
+      }
+      if (r.nutrition?.dishName) {
+        const n = r.nutrition;
+        const fiber =
+          n.fiberGramsMin !== null && n.fiberGramsMin !== undefined && n.fiberGramsMax !== null && n.fiberGramsMax !== undefined
+            ? `, ~${n.fiberGramsMin}–${n.fiberGramsMax}g fiber`
+            : "";
+        toolSummaries.push(
+          `**${n.dishName}**${n.restaurantName ? ` (${n.restaurantName})` : ""} — ${n.servingSize ?? "1 serving"}: ${n.kcalLabel ?? ""}, ~${n.proteinGramsMin ?? "?"}–${n.proteinGramsMax ?? "?"}g protein, ~${n.carbsGramsMin ?? "?"}–${n.carbsGramsMax ?? "?"}g carbs, ~${n.fatGramsMin ?? "?"}–${n.fatGramsMax ?? "?"}g fat${fiber}. *${n.disclaimer ?? "Illustrative estimate only (not lab-verified)."}*`,
+        );
+      }
+      if (r.comparison?.dishA?.name && r.comparison?.dishB?.name) {
+        const a = r.comparison.dishA;
+        const b = r.comparison.dishB;
+        toolSummaries.push(
+          `Nutrition comparison (illustrative estimates only): **${a.name}** (~${a.estimate?.kcalMin ?? "?"}–${a.estimate?.kcalMax ?? "?"} kcal, ~${a.estimate?.proteinGramsMin ?? "?"}–${a.estimate?.proteinGramsMax ?? "?"}g protein) vs **${b.name}** (~${b.estimate?.kcalMin ?? "?"}–${b.estimate?.kcalMax ?? "?"} kcal, ~${b.estimate?.proteinGramsMin ?? "?"}–${b.estimate?.proteinGramsMax ?? "?"}g protein).`,
+        );
       }
       if (Array.isArray(r.restaurants) && r.restaurants.length > 0 && toolSummaries.length === 0) {
         toolSummaries.push(`Found ${r.restaurants.length} open option(s): ${r.restaurants.slice(0, 4).map((x) => x.name).filter(Boolean).join(", ")}.`);

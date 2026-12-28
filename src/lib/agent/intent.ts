@@ -25,6 +25,10 @@ export const AgentIntentTypeSchema = z.enum([
   "GROUP_PLAN",
   "REORDER_PREVIOUS",
   "COMPARE_DISHES",
+  "NUTRITION_DISH",
+  "NUTRITION_COMPARE",
+  "NUTRITION_CART",
+  "NUTRITION_GENERAL",
   "NAVIGATE_APP",
   "CLARIFICATION_NEEDED",
   "GENERAL_CONVERSATION",
@@ -397,7 +401,7 @@ export function extractStructuredIntent(
     confidence = 0.95;
   } else if (
     /\b(my cart|cart(?:'s| ka)? total|how much(?: am i paying| is(?: my| the)?(?: cart| bill| order| total)?)?|kitna hua|total batao|calculate(?: my)?(?: cart)? total|(?:show|give)(?: me)?(?: the)?(?:\s+(?:final|full|itemized|total))*\s+bill|pura bill)\b|टोटल बताओ|कुल राशि|कितना हुआ/i.test(unquotedText) &&
-    !/\b(plan|combo|compare|find|suggest|recommend|add|total\s+price|meals?|under\s*(?:₹|rs\.?)?\s*\d+|for\s+\d+|dinner|lunch|breakfast|including\s+tax)\b/i.test(unquotedText)
+    !/\b(plan|combo|compare|find|suggest|recommend|add|total\s+price|meals?|under\s*(?:₹|rs\.?)?\s*\d+|for\s+\d+|dinner|lunch|breakfast|including\s+tax|nutrition|nutritional|macro|macros|calories?|kcal|protein|carbs?|carbohydrates?|fat|fiber|fibre)\b/i.test(unquotedText)
   ) {
     intentType = "CALCULATE_TOTAL";
     confidence = 0.92;
@@ -439,8 +443,28 @@ export function extractStructuredIntent(
     intentType = "REORDER_PREVIOUS";
     confidence = 0.82;
   } else if (/\b(compare|vs\.?|versus|better between)\b/i.test(unquotedText)) {
-    intentType = "COMPARE_DISHES";
-    confidence = 0.85;
+    intentType = /(nutrition|macro|calorie|kcal|protein|carb|fat|fiber|healthier)/i.test(unquotedText)
+      ? "NUTRITION_COMPARE"
+      : "COMPARE_DISHES";
+    confidence = 0.88;
+  } else if (
+    /(nutrition|nutritional|macro|macros|calorie|calories|kcal|kitna\s+protein|kitni\s+calorie|protein\s+content|carbs?|carbohydrates?|fat\s+content|fiber|fibre|कैलोरी|प्रोटीन|पोषण)/i.test(
+      unquotedText,
+    ) &&
+    !/\b(find|suggest|recommend|order|add\s+to\s+cart|buy|show\s+me.*meals?|high[\s-]?protein\s+(?:meals?|options?|combo|dinner|lunch|breakfast|veg|non[\s-]?veg)|weight[\s-]?loss\s+(?:meals?|plan|options?))\b/i.test(
+      unquotedText,
+    )
+  ) {
+    if (/\b(my\s+cart|in\s+my\s+cart|cart\s+ka|mera\s+cart|cart\s+calories|cart\s+nutrition)\b/i.test(unquotedText)) {
+      intentType = "NUTRITION_CART";
+      confidence = 0.92;
+    } else if (/\b(how much|what is|tell me|give me|of|for|about|mein|ki|ka)\b|बताओ|कितन/i.test(unquotedText) || dishReferences.length > 0) {
+      intentType = "NUTRITION_DISH";
+      confidence = 0.88;
+    } else {
+      intentType = "NUTRITION_GENERAL";
+      confidence = 0.82;
+    }
   } else if (/\b(group|party|office lunch|friends|together)\b/i.test(unquotedText) && (groupParticipants.length > 0 || /plan|order|combo/i.test(unquotedText))) {
     intentType = "GROUP_PLAN";
     confidence = 0.8;

@@ -28,6 +28,12 @@ import {
   markGeminiKeyCooldown,
 } from "@/lib/gemini";
 import {
+  buildAuthoritativeNutritionRecord,
+  resolveAuthoritativeDishMatch,
+  scaleNutritionForQuantity,
+  tokenizeDishQuery,
+} from "@/lib/nutrition";
+import {
   compareDishesNutrition,
   detectPendingOrderContext,
   estimateDishNutrition,
@@ -227,6 +233,23 @@ ${
     ? "- **Voice Mode Active:** Respond in 2–3 short, natural spoken sentences maximum. Use NO markdown, NO bullet lists, NO asterisks, and NO currency symbols — say prices verbally (e.g., *\"two hundred and fifty rupees\"* instead of *\"₹250\"*). Summarize only the top 1–2 choices and ask at most ONE missing clarification question at a time. When calling a tool for analytics, orders, or search, give a brief honest acknowledgement first (e.g., \"Let me check today's sales.\") without claiming an operation succeeded until the tool returns."
     : "- Keep responses concise, structured, and easy to scan (avoid dumping raw JSON or huge markdown tables)."
 }
+## Personalization Priority Hierarchy (STRICT)
+1. **Mandatory safety constraints** (allergens, diet blocks, closed kitchens, confirmation gates).
+2. **Current explicit user request** (ALWAYS answer what the user just asked directly!).
+3. **Active conversation constraints** (effective budget, temporary allergies, dish just discussed).
+4. **Saved food preferences.**
+5. **Fitness goals** (${fitnessLabel}) — personalization signal ONLY, NEVER permission to ignore the user's question!
+6. **Contextual recommendations.**
+
+## Nutrition Questions Rule (STRICT)
+- When the user asks about the nutrition, calories, macros, protein, carbs, fat, or fiber of a dish (e.g., *"Masala Dosa nutrition"*, *"Dal Makhani mein kitna protein hai?"*, *"What about Dosa calories?"*), **ALWAYS call \`get_dish_nutrition\`** directly with that dish name/ID (or \`cartMode: true\` for existing cart nutrition).
+- For comparing two dishes' nutrition, **ALWAYS call \`compare_dishes\`**.
+- Answer the nutrition question **directly and concisely** using the **exact** numbers, serving size, allergens, and illustrative disclaimer returned by the tool.
+- Do **NOT** redirect a nutrition-only question into high-protein meal recommendations, ordering suggestions, or checkout prompts! If the user asks about Dosa while a high-protein goal is active, answer Dosa's nutrition directly.
+- Never claim illustrative heuristic estimates are lab-verified restaurant nutrition.
+- If \`get_dish_nutrition\` returns \`AMBIGUOUS_DISH\`, ask which exact dish they meant. If it returns \`DISH_NOT_FOUND\`, say honestly that it isn't in the open catalog (and optionally provide a clearly qualified general illustrative estimate in text only — never fabricate a restaurant/dish ID).
+- Never mutate the cart or initiate checkout on a nutrition-only request.
+
 ## Conversational Intelligence & Preference Control (STRICT)
 - **User Budget & Preference Updates:** The user's budget (${user.budget} INR), diet (${user.diet}), and fitness goal (${fitnessLabel}) are **NOT** immutable! Whenever the user asks to increase, decrease, or set their budget (e.g. "increase my budget to 5000", "5000 ka", "mera budget paanch hazaar kar do"), or change their diet/nutrition goal, **ALWAYS call \`update_user_preferences\`** immediately and confirm ONLY after it returns \`ok: true\`. Never confuse a budget update with placing an order.
 - **Natural Replies & Reference Resolution:** Be direct, warm, and natural. Do NOT repeat scripted closings like *"Would you like help ordering?"* on every turn. Resolve follow-up references (*"the second option"*, *"dusra wala"*, *"that one"*, *"isko add karo"*) strictly against the actual items returned in recent tool results.
@@ -1384,9 +1407,184 @@ export async function POST(req: NextRequest) {
         },
       }),
 
+      get_dish_nutrition: tool({
+        description:
+          "CHAT-ONLY helper: get the single authoritative nutrition record (serving size, calories, protein, carbs, fat, fiber, allergens, source, disclaimer) for ONE specific dish by name or dishId, OR for the current cart when cartMode is true. NEVER falls back to an unrelated dish — returns AMBIGUOUS_DISH or DISH_NOT_FOUND honestly. Use this for EVERY single-dish or cart nutrition question.",
+        parameters: z.object({
+          dishQuery: z.string().trim().min(1).max(120).optional(),
+          cartMode: z.boolean().optional(),
+        }),
+        execute: async ({ dishQuery, cartMode }) => {
+          const startedAt = Date.now();
+          try {
+            if (cartMode) {
+              const cart = await viewCart(effectiveUser);
+              if (cart.items.length === 0) {
+                return {
+                  ok: false,
+                  error: "CART_EMPTY",
+                  message: "Your cart is currently empty, so there is no cart nutrition to calculate.",
+                  latencyMs: Date.now() - startedAt,
+                };
+              }
+              const items = cart.items.map((it) => {
+                const single = buildAuthoritativeNutritionRecord({
+                  dishId: it.dishId,
+                  restaurantId: it.restaurantId ?? cart.restaurant?.id ?? null,
+                  name: it.name,
+                  restaurantName: it.restaurantName ?? cart.restaurant?.name ?? null,
+                  vegType: it.vegType,
+                  allergens: it.allergens ?? [],
+                });
+                return {
+                  dishId: it.dishId,
+                  quantity: it.quantity,
+                  nutrition: scaleNutritionForQuantity(single, it.quantity),
+                };
+              });
+              const totals = items.reduce(
+                (acc, x) => ({
+                  kcalMin: acc.kcalMin + x.nutrition.kcalMin,
+                  kcalMax: acc.kcalMax + x.nutrition.kcalMax,
+                  proteinGramsMin: acc.proteinGramsMin + x.nutrition.proteinGramsMin,
+                  proteinGramsMax: acc.proteinGramsMax + x.nutrition.proteinGramsMax,
+                  carbsGramsMin: acc.carbsGramsMin + x.nutrition.carbsGramsMin,
+                  carbsGramsMax: acc.carbsGramsMax + x.nutrition.carbsGramsMax,
+                  fatGramsMin: acc.fatGramsMin + x.nutrition.fatGramsMin,
+                  fatGramsMax: acc.fatGramsMax + x.nutrition.fatGramsMax,
+                  fiberGramsMin: acc.fiberGramsMin + (x.nutrition.fiberGramsMin ?? 0),
+                  fiberGramsMax: acc.fiberGramsMax + (x.nutrition.fiberGramsMax ?? 0),
+                  allergens: Array.from(new Set([...acc.allergens, ...x.nutrition.allergens])),
+                }),
+                {
+                  kcalMin: 0,
+                  kcalMax: 0,
+                  proteinGramsMin: 0,
+                  proteinGramsMax: 0,
+                  carbsGramsMin: 0,
+                  carbsGramsMax: 0,
+                  fatGramsMin: 0,
+                  fatGramsMax: 0,
+                  fiberGramsMin: 0,
+                  fiberGramsMax: 0,
+                  allergens: [] as string[],
+                },
+              );
+              const nutrition = {
+                dishId: null,
+                restaurantId: null,
+                dishName: `Current Cart (${cart.items.length} item${cart.items.length > 1 ? "s" : ""})`,
+                restaurantName: cart.restaurant?.name ?? null,
+                vegType: null,
+                servingSize: items.map((i) => `${i.quantity}× ${i.nutrition.dishName}`).join(" + "),
+                portionMultiplier: 1,
+                ...totals,
+                kcalLabel: `~${totals.kcalMin}–${totals.kcalMax} kcal est.`,
+                source: "illustrative_estimate" as const,
+                methodology:
+                  "Sum of dish-specific illustrative Indian portion estimates using Atwater factors (4/4/9 kcal/g). Not lab-verified.",
+                disclaimer:
+                  "Illustrative estimate only (±20% variance depending on oil, ghee, cream, and kitchen portion size — not lab-verified restaurant nutrition).",
+              };
+              return { ok: true, mode: "cart", nutrition, items, latencyMs: Date.now() - startedAt };
+            }
+
+            if (!dishQuery) {
+              return {
+                ok: false,
+                error: "MISSING_DISH_QUERY",
+                message: "Please specify which dish you want nutrition information for.",
+                latencyMs: Date.now() - startedAt,
+              };
+            }
+
+            const qTokens = tokenizeDishQuery(dishQuery);
+            const orFilters: Array<Record<string, unknown>> = [
+              { id: { equals: dishQuery, mode: "insensitive" } },
+              { name: { contains: dishQuery, mode: "insensitive" } },
+            ];
+            for (const tok of qTokens.slice(0, 4)) {
+              orFilters.push({ name: { contains: tok, mode: "insensitive" } });
+            }
+
+            // Look up in public catalog (do NOT silently drop veg/nonveg dishes for informational nutrition lookup!)
+            const rows = await prisma.dish.findMany({
+              where: {
+                restaurant: {
+                  ...PUBLIC_CATALOG_RESTAURANT_WHERE,
+                },
+                OR: orFilters,
+              },
+              include: { restaurant: true },
+              orderBy: [{ isAvailable: "desc" }, { rating: "desc" }],
+              take: 40,
+            });
+
+            // Prefer user's city + open kitchens first when resolving same-name variants
+            const prioritized = [...rows].sort((a, b) => {
+              const aCity = a.restaurant.city.toLowerCase() === effectiveUser.city.toLowerCase() ? 1 : 0;
+              const bCity = b.restaurant.city.toLowerCase() === effectiveUser.city.toLowerCase() ? 1 : 0;
+              if (aCity !== bCity) return bCity - aCity;
+              const aOpen = a.restaurant.isOpen && a.isAvailable ? 1 : 0;
+              const bOpen = b.restaurant.isOpen && b.isAvailable ? 1 : 0;
+              if (aOpen !== bOpen) return bOpen - aOpen;
+              return b.rating - a.rating;
+            });
+
+            const resolved = resolveAuthoritativeDishMatch(dishQuery, prioritized);
+            if (resolved.status === "NOT_FOUND") {
+              return {
+                ok: false,
+                error: "DISH_NOT_FOUND",
+                requestedDish: dishQuery,
+                message: `I couldn't find "${dishQuery}" in the live catalog, so no catalog nutrition card is shown.`,
+                latencyMs: Date.now() - startedAt,
+              };
+            }
+            if (resolved.status === "AMBIGUOUS") {
+              return {
+                ok: false,
+                error: "AMBIGUOUS_DISH",
+                requestedDish: dishQuery,
+                options: resolved.candidates.map((c) => ({
+                  dishId: c.id,
+                  name: sanitizeDescription(c.name),
+                  restaurantId: c.restaurantId,
+                  restaurantName: sanitizeDescription(c.restaurant.name),
+                })),
+                message: `Multiple dishes matched "${dishQuery}": ${resolved.candidates.map((c) => c.name).join(", ")}. Which exact one would you like nutrition for?`,
+                latencyMs: Date.now() - startedAt,
+              };
+            }
+
+            const d = resolved.dish;
+            const nutrition = buildAuthoritativeNutritionRecord({
+              dishId: d.id,
+              restaurantId: d.restaurantId,
+              name: sanitizeDescription(d.name),
+              restaurantName: sanitizeDescription(d.restaurant.name),
+              vegType: d.vegType,
+              allergens: d.allergens,
+              fitnessTags: d.fitnessTags,
+            });
+
+            return {
+              ok: true,
+              mode: "dish",
+              dishId: d.id,
+              restaurantId: d.restaurantId,
+              nutrition,
+              latencyMs: Date.now() - startedAt,
+            };
+          } catch (err) {
+            return { ...wrapToolError(err), latencyMs: Date.now() - startedAt };
+          }
+        },
+      }),
+
       compare_dishes: tool({
         description:
-          "CHAT-ONLY helper: compare two safe available dishes side-by-side in the user's city by name or dishId (price, ETA, rating, illustrative calorie & protein estimates). Use when the user asks to compare two options or asks which is healthier/better value.",
+          "CHAT-ONLY helper: compare two dishes side-by-side by name or dishId (price, ETA, rating, authoritative illustrative calorie, protein, carbs, fat, fiber estimates). Uses tokenized exact matching and never substitutes an unrelated dish.",
         parameters: z.object({
           dishQueryA: z.string().trim().min(2).max(100),
           dishQueryB: z.string().trim().min(2).max(100),
@@ -1396,31 +1594,39 @@ export async function POST(req: NextRequest) {
           try {
             const allowedVeg = allowedVegTypesForDiet(effectiveUser.diet);
             const findBest = async (q: string) => {
+              const qTokens = tokenizeDishQuery(q);
+              const orFilters: Array<Record<string, unknown>> = [
+                { id: { equals: q, mode: "insensitive" } },
+                { name: { contains: q, mode: "insensitive" } },
+              ];
+              for (const tok of qTokens.slice(0, 4)) {
+                orFilters.push({ name: { contains: tok, mode: "insensitive" } });
+              }
               const rows = await prisma.dish.findMany({
                 where: {
                   isAvailable: true,
-                  vegType: { in: allowedVeg },
-                  ...(effectiveUser.diet === "jain" ? { jainFriendly: true } : {}),
                   restaurant: {
                     city: { equals: effectiveUser.city, mode: "insensitive" },
-                    isOpen: true,
                     ...PUBLIC_CATALOG_RESTAURANT_WHERE,
                   },
-                  OR: [
-                    { id: { equals: q, mode: "insensitive" } },
-                    { name: { contains: q, mode: "insensitive" } },
-                  ],
+                  OR: orFilters,
                 },
                 include: { restaurant: true },
                 orderBy: [{ rating: "desc" }],
-                take: 12,
+                take: 40,
               });
-              const safe = rows.find(
+              // Prefer safe open + user-diet matches first, then any matching catalog dish for honest read-only comparison
+              const safeOpen = rows.filter(
                 (d) =>
+                  allowedVeg.includes(d.vegType) &&
                   validateRestaurantOpen(d.restaurant).allowed &&
                   validateDishForUser(d, effectiveUser).allowed,
               );
-              return safe ?? null;
+              const pool = safeOpen.length > 0 ? safeOpen : rows;
+              const resolved = resolveAuthoritativeDishMatch(q, pool);
+              if (resolved.status === "EXACT") return resolved.dish;
+              if (resolved.status === "AMBIGUOUS") return resolved.candidates[0] ?? null;
+              return null;
             };
 
             const [a, b] = await Promise.all([
@@ -1428,11 +1634,16 @@ export async function POST(req: NextRequest) {
               findBest(dishQueryB),
             ]);
             if (!a || !b) {
+              const missing = [
+                !a ? dishQueryA : null,
+                !b ? dishQueryB : null,
+              ].filter(Boolean);
               return {
                 ok: false,
                 blocked: true,
                 error: "DISH_NOT_FOUND",
-                message: `Could not find safe open matches in ${activeUser.city} for both "${dishQueryA}" and "${dishQueryB}".`,
+                missingDishes: missing,
+                message: `Could not find catalog matches in ${activeUser.city} for: ${missing.join(", ")}. No unrelated dish comparison is shown.`,
                 latencyMs: Date.now() - startedAt,
               };
             }
@@ -1453,6 +1664,24 @@ export async function POST(req: NextRequest) {
               { ...a, etaMinutes: etaA },
               { ...b, etaMinutes: etaB },
             );
+            const nutritionA = buildAuthoritativeNutritionRecord({
+              dishId: a.id,
+              restaurantId: a.restaurantId,
+              name: sanitizeDescription(a.name),
+              restaurantName: sanitizeDescription(a.restaurant.name),
+              vegType: a.vegType,
+              allergens: a.allergens,
+              fitnessTags: a.fitnessTags,
+            });
+            const nutritionB = buildAuthoritativeNutritionRecord({
+              dishId: b.id,
+              restaurantId: b.restaurantId,
+              name: sanitizeDescription(b.name),
+              restaurantName: sanitizeDescription(b.restaurant.name),
+              vegType: b.vegType,
+              allergens: b.allergens,
+              fitnessTags: b.fitnessTags,
+            });
 
             return {
               ok: true,
@@ -1460,6 +1689,7 @@ export async function POST(req: NextRequest) {
               comparison: {
                 dishA: {
                   dishId: a.id,
+                  restaurantId: a.restaurantId,
                   name: sanitizeDescription(a.name),
                   restaurantName: sanitizeDescription(a.restaurant.name),
                   price: a.price,
@@ -1468,10 +1698,13 @@ export async function POST(req: NextRequest) {
                   etaMinutes: etaA,
                   rating: a.rating,
                   vegType: a.vegType,
+                  allergens: a.allergens,
+                  nutrition: nutritionA,
                   estimate: cmp.dishA.estimate,
                 },
                 dishB: {
                   dishId: b.id,
+                  restaurantId: b.restaurantId,
                   name: sanitizeDescription(b.name),
                   restaurantName: sanitizeDescription(b.restaurant.name),
                   price: b.price,
@@ -1480,6 +1713,8 @@ export async function POST(req: NextRequest) {
                   etaMinutes: etaB,
                   rating: b.rating,
                   vegType: b.vegType,
+                  allergens: b.allergens,
+                  nutrition: nutritionB,
                   estimate: cmp.dishB.estimate,
                 },
                 summary: cmp.summary,
