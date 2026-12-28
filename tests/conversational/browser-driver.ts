@@ -109,24 +109,36 @@ async function openGenieChat(page: Page): Promise<void> {
   );
   if (await inputSel.first().isVisible().catch(() => false)) return;
 
-  // Wait briefly for any initial Genie splash screen to clear
-  await page.waitForTimeout(2500);
-  if (await inputSel.first().isVisible().catch(() => false)) return;
+  // Wait for hydration / initial splash screen and dismiss Skip → if shown
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const skipBtn = page.getByRole("button", { name: /skip/i }).first();
+    if (await skipBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
+      await skipBtn.click({ force: true }).catch(() => {});
+      await page.waitForTimeout(800);
+    }
+    if (await inputSel.first().isVisible().catch(() => false)) return;
 
-  const askBtn = page.getByRole("button", { name: /ask genie ai/i }).first();
-  if (await askBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-    await askBtn.click({ force: true });
-    if (await inputSel.first().isVisible({ timeout: 5_000 }).catch(() => false)) return;
-  }
+    const askBtn = page.getByRole("button", { name: /ask genie ai/i }).first();
+    if (await askBtn.isVisible({ timeout: 2_000 }).catch(() => false)) {
+      await askBtn.click({ force: true });
+      if (await inputSel.first().isVisible({ timeout: 6_000 }).catch(() => false)) return;
+    }
 
-  const launcher = page.locator('button[aria-label="Open Twiggy AI"]').first();
-  if (await launcher.count() > 0) {
-    await launcher.evaluate((el) => (el as HTMLElement).click());
-    if (await inputSel.first().isVisible({ timeout: 8_000 }).catch(() => false)) return;
+    const launcher = page.locator('button[aria-label="Open Twiggy AI"]').first();
+    if (await launcher.isVisible({ timeout: 2_000 }).catch(() => false)) {
+      await launcher.evaluate((el) => (el as HTMLElement).click());
+      if (await inputSel.first().isVisible({ timeout: 6_000 }).catch(() => false)) return;
+    }
+    if (attempt === 4) {
+      await page.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
+      await page.waitForTimeout(2000);
+    } else {
+      await page.waitForTimeout(1500);
+    }
   }
 
   // Diagnostic fallback screenshot if chat input still isn't visible
-  await page.screenshot({ path: "reports/conversational/debug_open_chat.png" }).catch(() => {});
+  await page.screenshot({ path: "reports/conversational-after-fix/debug_open_chat.png" }).catch(() => {});
   await inputSel.first().waitFor({ state: "visible", timeout: 10_000 });
 }
 
@@ -186,9 +198,11 @@ async function setupIsolatedSession(
         const menuRes = await page.request.get(`/api/commerce/menu?restaurantId=${rest.id}`);
         if (!menuRes.ok()) continue;
         const md = (await menuRes.json()) as {
-          dishes?: Array<{ id: string; price: number; vegType: string; isAvailable: boolean; allergens?: string[] }>;
+          dishes?: Array<{ id: string; price: number; vegType: string; isAvailable?: boolean; safeForUser?: boolean; allergens?: string[] }>;
         };
-        const d = md.dishes?.find((x) => x.vegType === "veg" && x.isAvailable && x.price >= 80);
+        const d = md.dishes?.find(
+          (x) => x.vegType === "veg" && x.isAvailable !== false && x.safeForUser !== false && x.price >= 80,
+        );
         if (!d) continue;
         const qty = Math.min(8, Math.max(2, Math.ceil(350 / Math.max(1, d.price))));
         const addRes = await page.request.post("/api/commerce/cart", {

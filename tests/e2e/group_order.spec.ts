@@ -59,7 +59,7 @@ test.describe("Group Ordering 3-User Browser E2E", () => {
 
       // User B reloads/syncs and sees GroupHostA's item, opens a menu, then adds a veg item
       await pageB.reload();
-      await expect(pageB.getByText("GroupHostA")).toBeVisible();
+      await expect(pageB.getByText("GroupHostA").first()).toBeVisible();
       const viewMenuB = pageB.getByRole("button", { name: /view menu|in group/i }).first();
       await expect(viewMenuB).toBeVisible();
       await viewMenuB.click();
@@ -69,7 +69,7 @@ test.describe("Group Ordering 3-User Browser E2E", () => {
 
       // Host A reloads, sees participants & items, previews, and places group order
       await pageA.reload();
-      await expect(pageA.getByText("GroupGuestB")).toBeVisible();
+      await expect(pageA.getByText("GroupGuestB").first()).toBeVisible();
       const previewBtn = pageA.getByRole("button", { name: /preview/i });
       await expect(previewBtn).toBeVisible();
       await previewBtn.click();
