@@ -7,6 +7,15 @@ import {
 } from "@/lib/partner-analytics";
 import { prisma } from "@/lib/prisma";
 
+export interface PartnerMenuPriceItem {
+  id: string;
+  name: string;
+  category: string;
+  price: number;
+  isAvailable: boolean;
+  vegType: string;
+}
+
 export interface ScopedPartnerContext {
   isPartner: true;
   isDemo: boolean;
@@ -18,6 +27,7 @@ export interface ScopedPartnerContext {
   commissionBps: number;
   orders: AnalyticsOrderInput[];
   dishes: AnalyticsDishMeta[];
+  menuItems: PartnerMenuPriceItem[];
   reviews: AnalyticsReviewInput[];
 }
 
@@ -74,6 +84,17 @@ export async function resolveScopedPartnerContext(
         category: d.category ?? "Mains",
         rating: 4.6,
       })),
+      menuItems: rawDishes.map((d) => {
+        const rec = d as { id: string; name: string; category?: string; price?: number; isAvailable?: boolean; vegType?: string };
+        return {
+          id: rec.id,
+          name: rec.name,
+          category: rec.category ?? "Mains",
+          price: Number(rec.price ?? 0),
+          isAvailable: rec.isAvailable !== false,
+          vegType: rec.vegType ?? "veg",
+        };
+      }).sort((a, b) => b.price - a.price || a.name.localeCompare(b.name)),
       reviews: Array.isArray(reviewsObj.reviews) ? reviewsObj.reviews : [],
     };
   }
@@ -87,7 +108,7 @@ export async function resolveScopedPartnerContext(
     include: {
       restaurant: {
         include: {
-          dishes: { select: { id: true, name: true, category: true, rating: true } },
+          dishes: { select: { id: true, name: true, category: true, rating: true, price: true, isAvailable: true, vegType: true } },
           orders: {
             where: { archivedAt: null, user: { isDemo: false } },
             orderBy: { createdAt: "desc" },
@@ -140,6 +161,16 @@ export async function resolveScopedPartnerContext(
       category: d.category,
       rating: d.rating,
     })),
+    menuItems: rest.dishes
+      .map((d) => ({
+        id: d.id,
+        name: d.name,
+        category: d.category,
+        price: d.price,
+        isAvailable: d.isAvailable,
+        vegType: d.vegType,
+      }))
+      .sort((a, b) => b.price - a.price || a.name.localeCompare(b.name)),
     reviews: rest.reviews.map((r) => ({
       id: r.id,
       customerName: r.user.name,

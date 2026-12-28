@@ -1,0 +1,30 @@
+{
+  "baseUrl": "https://twiggy-staging.vercel.app",
+  "timestamp": "2026-12-28T18:49:50.532Z",
+  "original40Intents": {
+    "total": 40,
+    "passed": 39,
+    "failed": 1,
+    "passRate": "97.5%",
+    "fastPathHits": 6,
+    "avgToolCalls": 1.6,
+    "allP50Ms": 2646,
+    "allP95Ms": 7513,
+    "allMaxMs": 25367,
+    "okP50Ms": 2646,
+    "okP95Ms": 7513,
+    "failures": [
+      {
+        "id": "live-intent-29",
+        "passed": false,
+        "isFallback": true,
+        "httpStatus": 200,
+        "agentPath": "llm:hybrid",
+        "ttftMs": 25366,
+        "totalMs": 25367,
+        "toolCalls": 0,
+        "error": "FALLBACK_ERROR"
+      }
+    ]
+  }
+}

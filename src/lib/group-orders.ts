@@ -9,6 +9,14 @@ import {
 } from "@/lib/policy";
 import { estimateTravelMinutes } from "@/lib/city-coords";
 import { createNotificationIdempotent } from "@/lib/notifications";
+import {
+  computeSingleKitchenInrTotals,
+  DELIVERY_FEE_PER_KITCHEN_INR,
+} from "@/lib/pricing";
+import {
+  isPublicCatalogRestaurant,
+  PUBLIC_CATALOG_RESTAURANT_WHERE,
+} from "@/lib/catalog-visibility";
 
 export class GroupOrderError extends Error {
   readonly code: string;
@@ -63,7 +71,7 @@ export async function createGroupOrder(hostUser: User, restaurantId?: string) {
     anchorRestaurant = await prisma.restaurant.findUnique({
       where: { id: restaurantId },
     });
-    if (!anchorRestaurant || anchorRestaurant.isDemo || anchorRestaurant.isDemoTemplate) {
+    if (!anchorRestaurant || !isPublicCatalogRestaurant(anchorRestaurant)) {
       throw new GroupOrderError(
         "RESTAURANT_NOT_FOUND",
         `Restaurant ${restaurantId} not found`,
@@ -84,18 +92,14 @@ export async function createGroupOrder(hostUser: User, restaurantId?: string) {
         where: {
           city: { equals: hostUser.city, mode: "insensitive" },
           isOpen: true,
-          isSuspended: false,
-          isDemo: false,
-          isDemoTemplate: false,
+          ...PUBLIC_CATALOG_RESTAURANT_WHERE,
         },
         orderBy: [{ rating: "desc" }, { id: "asc" }],
       })) ??
       (await prisma.restaurant.findFirst({
         where: {
           isOpen: true,
-          isSuspended: false,
-          isDemo: false,
-          isDemoTemplate: false,
+          ...PUBLIC_CATALOG_RESTAURANT_WHERE,
         },
         orderBy: [{ rating: "desc" }, { id: "asc" }],
       }));
@@ -568,8 +572,9 @@ export async function placeGroupOrder(
         (sum, i) => sum + i.dish.price * i.quantity,
         0,
       );
-      const kTaxes = Math.round(kSubtotal * TAX_RATE);
-      const kTotal = kSubtotal + kTaxes + DELIVERY_FEE_PER_RESTAURANT;
+      const kTotals = computeSingleKitchenInrTotals(kSubtotal);
+      const kTaxes = kTotals.taxAmount;
+      const kTotal = kTotals.totalAmount;
 
       const travelMins = estimateTravelMinutes(
         { lat: hostUser.lat, lng: hostUser.lng },
@@ -641,8 +646,9 @@ function serializeGroupOrder(group: PopulatedGroupOrder, viewerUserId: string) {
 
   const restaurants = kitchenGroups.map(({ restaurant, items }) => {
     const rSubtotal = items.reduce((s, i) => s + i.dish.price * i.quantity, 0);
-    const rTaxes = Math.round(rSubtotal * TAX_RATE);
-    const rDelivery = DELIVERY_FEE_PER_RESTAURANT;
+    const rTotals = computeSingleKitchenInrTotals(rSubtotal);
+    const rTaxes = rTotals.taxAmount;
+    const rDelivery = rTotals.deliveryFee || DELIVERY_FEE_PER_KITCHEN_INR;
 
     const uniqueUserIds = Array.from(new Set(items.map((i) => i.userId)));
     const splitEach = rDelivery / Math.max(1, uniqueUserIds.length);

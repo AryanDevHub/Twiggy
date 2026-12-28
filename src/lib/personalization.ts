@@ -158,7 +158,10 @@ export async function deletePreference(userId: string, preferenceId: string) {
 export async function clearInferredHistory(userId: string) {
   const [prefs, events] = await Promise.all([
     prisma.userPreference.deleteMany({ where: { userId, isExplicit: false } }),
-    prisma.userEvent.deleteMany({ where: { userId } }),
+    // Preserve agent conversation state rows — Taste DNA reset must not wipe active chats
+    prisma.userEvent.deleteMany({
+      where: { userId, eventType: { not: "agent_session_state" } },
+    }),
   ]);
   return { deletedInferredPrefs: prefs.count, deletedEvents: events.count };
 }
@@ -186,7 +189,7 @@ export async function buildTasteDna(user: User) {
       orderBy: [{ isExplicit: "desc" }, { confidence: "desc" }, { lastObservedAt: "desc" }],
     }),
     prisma.userEvent.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, eventType: { not: "agent_session_state" } },
       orderBy: { createdAt: "desc" },
       take: 25,
     }),

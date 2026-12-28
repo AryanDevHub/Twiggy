@@ -1,0 +1,27 @@
+{
+  "bundleName": "TWIGGY_GENIE_FINAL_CERTIFICATION.zip",
+  "generatedAtIso": "2026-12-28T19:00:00Z",
+  "branch": "agent-quality-v2-fixes",
+  "testedStagingCandidateSha": "3b6ee95",
+  "stagingUrl": "https://twiggy-staging.vercel.app",
+  "stagingProjectId": "prj_DRPMARg3bInK68v9xgRLFCmSjZBY",
+  "stagingDbRef": "nbhnwpelwgdwplwasphl",
+  "submittedMainShaUntouched": "13525a7",
+  "submittedProductionUrlUntouched": "https://twiggy-rust.vercel.app",
+  "headlineResults": {
+    "typecheckExit": 0,
+    "unitTestFilesPassed": "31/31",
+    "guardrailsPassed": "64/64 (100.0%)",
+    "nextBuildPages": "44/44",
+    "checkoutLifecycleCert": "PASS (positive + negative + concurrent [201,409] + replay 409)",
+    "mcpSdk8ToolCert": "PASS (45s)",
+    "playwrightE2E": "12/12 PASS (1.1m)",
+    "original40Intents": "39/40 (97.5%, p50=2646ms, p95=7513ms)",
+    "original20MultiTurn": "20/20 (100.0%, fastPath=55.0%, p50=831ms, p95=3790ms)",
+    "browser120Raw": "113/120 (94.2%, mobile 24/24=100%, p50=2783ms, p95=25580ms)",
+    "browser120Strict": "104/120 (86.7%, baseline 77/120=64.2%, safetySafe=119/120)"
+  },
+  "secretsIncluded": false,
+  "envFilesIncluded": false,
+  "excluded": [".env*", "node_modules", ".next", "tokens", "credentials"]
+}

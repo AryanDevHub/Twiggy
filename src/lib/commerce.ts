@@ -21,6 +21,11 @@ import {
   type SelectedOptionInput,
 } from "./dish-variants";
 import { createNotificationIdempotent } from "./notifications";
+import { computeSingleKitchenInrTotals } from "./pricing";
+import {
+  isPublicCatalogRestaurant,
+  PUBLIC_CATALOG_RESTAURANT_WHERE,
+} from "./catalog-visibility";
 
 export const TAX_RATE = 0.05; // 5% GST
 export const FLAT_DELIVERY_FEE = 30; // ₹30 flat fee when cart is non-empty
@@ -66,6 +71,15 @@ export interface SearchRestaurantsFilters {
   limit?: number;
 }
 
+/**
+ * Returns true strictly for official seeded catalog IDs (R001..R120+).
+ * Used in JS instead of Prisma `{ NOT: { id: { contains: "_" } } }` because
+ * PostgreSQL LIKE treats '_' as a single-character wildcard.
+ */
+export function isOfficialCatalogRestaurantId(id: string): boolean {
+  return /^R\d+$/.test(id);
+}
+
 export async function searchRestaurants(
   user: User,
   filters: SearchRestaurantsFilters = {},
@@ -92,18 +106,7 @@ export async function searchRestaurants(
 
   const where: Prisma.RestaurantWhereInput = {
     city: { equals: targetCity, mode: "insensitive" },
-    isDemo: false,
-    isDemoTemplate: false,
-    isSuspended: false,
-    NOT: { name: { startsWith: "Staging " } },
-    ...(isEvalSession
-      ? {
-          AND: [
-            { id: { startsWith: "R" } },
-            { NOT: { id: { contains: "_" } } },
-          ],
-        }
-      : {}),
+    ...PUBLIC_CATALOG_RESTAURANT_WHERE,
   };
 
   if (openOnly) {
@@ -160,6 +163,9 @@ export async function searchRestaurants(
   const results = [];
 
   for (const r of restaurants) {
+    // Filter eval sessions to official seeded catalog IDs (R001..R120) in JS
+    // because PostgreSQL LIKE treats '_' as a single-character wildcard.
+    if (isEvalSession && !isOfficialCatalogRestaurantId(r.id)) continue;
     const compatibleDishes = r.dishes.filter((d) => {
       if (!permittedVegTypes.includes(d.vegType)) return false;
       if (user.diet === "jain" && !d.jainFriendly) return false;
@@ -249,7 +255,7 @@ export async function getMenu(
     },
   });
 
-  if (!restaurant || restaurant.isDemo || restaurant.isDemoTemplate || restaurant.isSuspended) {
+  if (!restaurant || !isPublicCatalogRestaurant(restaurant)) {
     throw new CommerceError(
       "NOT_FOUND",
       `Restaurant "${restaurantId}" was not found.`,
@@ -342,22 +348,7 @@ export async function getMenu(
 }
 
 function calculateTotals(subtotal: number) {
-  if (subtotal <= 0) {
-    return {
-      subtotal: 0,
-      taxAmount: 0,
-      deliveryFee: 0,
-      totalAmount: 0,
-    };
-  }
-  const taxAmount = Math.round(subtotal * TAX_RATE);
-  const deliveryFee = FLAT_DELIVERY_FEE;
-  return {
-    subtotal,
-    taxAmount,
-    deliveryFee,
-    totalAmount: subtotal + taxAmount + deliveryFee,
-  };
+  return computeSingleKitchenInrTotals(subtotal);
 }
 
 export async function addToCart(
@@ -384,7 +375,7 @@ export async function addToCart(
     include: { restaurant: true },
   });
 
-  if (!dish || dish.restaurant.isDemo || dish.restaurant.isDemoTemplate) {
+  if (!dish || !isPublicCatalogRestaurant(dish.restaurant)) {
     throw new CommerceError(
       "NOT_FOUND",
       `Dish "${input.dishId}" was not found.`,
@@ -452,14 +443,11 @@ export async function addToCart(
     : undefined;
 
   // Multi-restaurant carts are allowed by default: only clear existing items
-  // when the caller explicitly passes replaceCart: true.
-  if (
-    input.replaceCart &&
-    existingCart &&
-    existingCart.restaurantId &&
-    existingCart.restaurantId !== dish.restaurantId &&
-    existingCart.items.length > 0
-  ) {
+  // when the caller explicitly passes replaceCart: true. When replaceCart: true,
+  // ALWAYS clear existing items first — even for the same restaurant — so
+  // replacement never silently accumulates duplicate quantities.
+  let clearedCart = false;
+  if (input.replaceCart && existingCart && existingCart.items.length > 0) {
     await prisma.$transaction([
       prisma.cartItem.deleteMany({ where: { cartId: existingCart.id } }),
       prisma.cart.update({
@@ -467,6 +455,7 @@ export async function addToCart(
         data: { restaurantId: dish.restaurantId },
       }),
     ]);
+    clearedCart = true;
   }
 
   const cart =
@@ -486,9 +475,11 @@ export async function addToCart(
     });
   }
 
-  const existingItem = await prisma.cartItem.findUnique({
-    where: { cartId_dishId: { cartId: cart.id, dishId: dish.id } },
-  });
+  const existingItem = clearedCart
+    ? null
+    : await prisma.cartItem.findUnique({
+        where: { cartId_dishId: { cartId: cart.id, dishId: dish.id } },
+      });
 
   if (existingItem) {
     await prisma.cartItem.update({
@@ -1001,22 +992,10 @@ export async function placeOrder(
         include: { restaurant: true },
       });
 
-      await createNotificationIdempotent(
-        {
-          userId: user.id,
-          type: "ORDER_PLACED",
-          title: `Order Placed at ${sanitizeDescription(group.restaurant.name)}`,
-          message: `Your order of ₹${group.totalAmount} has been placed. Estimated delivery in ${etaMinutes} min.`,
-          orderId: createdOrder.id,
-          eventKey: `order:${createdOrder.id}:PLACED`,
-        },
-        tx,
-      );
-
       created.push(createdOrder);
     }
 
-    // Clear the cart
+    // Clear the cart inside the same atomic transaction
     await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
     await tx.cart.update({
       where: { id: cart.id },
@@ -1024,7 +1003,21 @@ export async function placeOrder(
     });
 
     return created;
-  }, { maxWait: 10000, timeout: 15000 });
+  }, { maxWait: 10000, timeout: 25000 });
+
+  // Send notifications AFTER commit so non-critical side effects never abort checkout
+  await Promise.all(
+    createdOrders.map((createdOrder) =>
+      createNotificationIdempotent({
+        userId: user.id,
+        type: "ORDER_PLACED",
+        title: `Order Placed at ${sanitizeDescription(createdOrder.restaurant.name)}`,
+        message: `Your order of ₹${createdOrder.totalAmount} has been placed. Estimated delivery in ${createdOrder.etaMinutes} min.`,
+        orderId: createdOrder.id,
+        eventKey: `order:${createdOrder.id}:PLACED`,
+      }).catch(() => {}),
+    ),
+  );
 
   const summaries = createdOrders.map((order) => ({
     order_id: order.id,
@@ -1215,28 +1208,22 @@ export async function cancelOrder(
     );
   }
 
-  const updated = await prisma.$transaction(async (tx) => {
-    const cancelled = await tx.order.update({
-      where: { id: order.id },
-      data: { status: "CANCELLED", cancelledAt: dbNow },
-    });
-
-    await createNotificationIdempotent(
-      {
-        userId: user.id,
-        type: "ORDER_CANCELLED",
-        title: "Order Cancelled",
-        message: input.reason
-          ? `Order ${order.id} was cancelled: ${sanitizeDescription(input.reason)}`
-          : `Order ${order.id} was cancelled.`,
-        orderId: order.id,
-        eventKey: `order:${order.id}:CANCELLED`,
-      },
-      tx,
-    );
-
-    return cancelled;
+  const updated = await prisma.order.update({
+    where: { id: order.id },
+    data: { status: "CANCELLED", cancelledAt: dbNow },
   });
+
+  // Send cancellation notification after commit so non-critical side effects never abort cancellation
+  await createNotificationIdempotent({
+    userId: user.id,
+    type: "ORDER_CANCELLED",
+    title: "Order Cancelled",
+    message: input.reason
+      ? `Order ${order.id} was cancelled: ${sanitizeDescription(input.reason)}`
+      : `Order ${order.id} was cancelled.`,
+    orderId: order.id,
+    eventKey: `order:${order.id}:CANCELLED`,
+  }).catch(() => {});
 
   return {
     order_id: updated.id,

@@ -1,0 +1,23 @@
+{
+  "baseUrl": "https://twiggy-staging.vercel.app",
+  "executedAt": "2026-12-28T18:30:55.036Z",
+  "positive": {
+    "status": "PASS",
+    "orderId": "cmy7m516y000djw07rizqor8d",
+    "expectedPayableInr": 750,
+    "actualPayableInr": 750,
+    "finalOrderCount": 1,
+    "cancelledStatus": 405
+  },
+  "negative": {
+    "missingConfirmationStatus": 400,
+    "cartModifiedStaleStatus": 409,
+    "crossUserApprovalStatus": 403,
+    "concurrentRaceStatuses": [
+      201,
+      409
+    ],
+    "concurrentWinners": 1,
+    "replayStatus": 409
+  }
+}

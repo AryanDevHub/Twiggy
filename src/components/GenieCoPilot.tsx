@@ -748,6 +748,7 @@ export function GenieCoPilot({
     handleInputChange,
     handleSubmit,
     append,
+    reload,
     stop,
     isLoading,
     error,
@@ -3063,10 +3064,29 @@ export function GenieCoPilot({
                         </div>
                       );
                     }
+                    const rawErr = (error.message ?? "").trim();
+                    const isOpaqueErr =
+                      !rawErr ||
+                      rawErr.startsWith("{") ||
+                      rawErr.startsWith("<") ||
+                      rawErr.length > 220;
+                    const friendlyErr = isOpaqueErr
+                      ? "I ran into a temporary connection issue generating a reply. Please check your cart or orders before retrying."
+                      : rawErr;
                     return (
-                      <p className="rounded-xl bg-[#B91C1C]/10 px-3 py-2 text-xs text-[#B91C1C]">
-                        {error.message}
-                      </p>
+                      <div
+                        role="alert"
+                        className="flex items-start justify-between gap-2 rounded-xl border border-[#B91C1C]/20 bg-[#B91C1C]/10 px-3 py-2 text-xs text-[#B91C1C]"
+                      >
+                        <span>{friendlyErr}</span>
+                        <button
+                          type="button"
+                          onClick={() => void reload()}
+                          className="shrink-0 rounded-lg border border-[#B91C1C]/30 bg-white px-2 py-0.5 text-[10px] font-bold text-[#B91C1C] hover:bg-[#FEF2F2]"
+                        >
+                          Retry
+                        </button>
+                      </div>
                     );
                   })()}
                   <div ref={bottomRef} />
